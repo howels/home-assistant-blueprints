@@ -11,6 +11,7 @@ Home Assistant blueprints by howels.
 | `blueprints/zha_aurora_dimmer_lights.yaml` | Controls up to two light groups from a ZHA Aurora dimmer or smart knob. Handles step events and absolute level events, with adjustable sensitivity. |
 | `blueprints/ledfx_playback.yaml` | Starts and stops a room's LedFX player from the playing state of its Music Assistant players. |
 | `blueprints/music_assistant_room_transfer.yaml` | Voice commands that move the playing Music Assistant queue from one room to another ("move the music from the kitchen to the bathroom") and to a room's LedFX group ("disco in the kitchen"). Rooms and their default players are blueprint inputs. |
+| `blueprints/music_assistant_play_in_rooms.yaml` | Plays an artist, album, track, playlist or radio station by voice on the default player of the room named in the request ("play underworld in the study"). The room default players are blueprint inputs. |
 | `blueprints/wled-matrix-album-art.yaml` | Shows a media player's album art on a WLED matrix and clears the matrix when playback stops. |
 | `blueprints/panda_esl_weather.yaml` | Draws current weather and a three day forecast on a PANDA / ETAG Bluetooth e-paper label through the PANDA ESL integration. Icon style is Material Design Icons or OpenMoji pictures. |
 | `blueprints/panda_esl_todo.yaml` | Draws the open items of a to-do entity, with due dates, on a PANDA ESL label. |
@@ -46,6 +47,14 @@ Home Assistant blueprints by howels.
 2. Create one automation from the blueprint. Add one entry to Rooms for each room: spoken names separated by commas, and the default player that receives music moved to that room.
 3. Use the pipeline setting Prefer handling commands locally, or select the Home Assistant conversation agent. Automation conversation triggers run only in the built-in agent.
 4. Say "move the music from the kitchen to the bathroom", "transfer the music to the bathroom", or "disco in the kitchen". The blueprint description lists the sentences and the rules for choosing the source and the LedFX group.
+
+## Install Music Assistant play in rooms
+
+1. In Home Assistant, open Settings > Automations & scenes > Blueprints > Import blueprint. Enter `https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/music_assistant_play_in_rooms.yaml`.
+2. Create one automation from the blueprint. Add one entry to Rooms for each room: spoken names separated by commas, and the default player for that room. Set the fallback player for requests that name no room.
+3. Remove any other Music Assistant voice automation that matches "play artist ...". Two automations matching the same request both run.
+4. Use the pipeline setting Prefer handling commands locally, or select the Home Assistant conversation agent.
+5. Say "play underworld in the study", "play album Dark Side in the kitchen" or "shuffle the album Dark Side in the study". The blueprint description lists the item types.
 
 ## Install room_occupancy
 
