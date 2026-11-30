@@ -44,7 +44,7 @@ def tasks():
             {"summary": "Book dentist", "uid": "2", "status": "needs_action", "due": today.isoformat()},
         ]},
         "todo.jobs": {"items": [
-            {"summary": "Pay tax", "uid": "3", "status": "needs_action", "due": (today - timedelta(days=3)).isoformat()},
+            {"summary": "Pay tax", "uid": "3", "status": "needs_action", "due": (today - timedelta(days=1)).isoformat()},
         ]},
     }
 
@@ -95,7 +95,7 @@ async def test_events_then_divider_then_tasks(hass):
         "Review", "Team stand-up", "Bin day", "Pay tax", "Book dentist", "Milk",
     ]
     # Time today, short day name for later days, no day for an item due today.
-    assert {"Now", "14:00", "Thu", "Sun 22"} <= set(t)
+    assert {"Now", "14:00", "Thu", "Tue 24"} <= set(t)
     assert not {"Tom", "Tomorrow", "Today"} & set(t)
     lines = [e for e in visible(data) if e["type"] == "line"]
     assert len(lines) == 1
@@ -111,7 +111,7 @@ async def test_red_marks_today_events_and_overdue_tasks(hass):
     _, data = await run(hass, calls)
     red = [e["value"] for e in data["payload"] if e.get("color") == "red"]
     # Now and 14:00 start today. The dentist is due today and has no label. The tax is overdue.
-    assert red == ["Now", "14:00", "Sun 22"]
+    assert red == ["Now", "14:00", "Tue 24"]
 
 
 async def test_day_name_is_at_the_start_of_a_later_event(hass):
@@ -133,7 +133,7 @@ async def test_event_and_task_text_each_align_in_their_own_column(hass):
     assert xs["Review"] == xs["Team stand-up"] == xs["Bin day"]
     assert xs["Pay tax"] == xs["Book dentist"] == xs["Milk"]
     box = [e for e in visible(data) if e["type"] == "rectangle" and e.get("width") == 2][0]
-    assert xs["Sun 22"] == box["x_end"] + 4  # the day name follows the checkbox
+    assert xs["Tue 24"] == box["x_end"] + 4  # the day name follows the checkbox
 
 
 async def test_checkbox_is_close_to_the_text_when_no_item_has_a_day(hass):
@@ -320,15 +320,39 @@ async def test_tasks_beyond_days_ahead_are_left_out(hass):
     td = {"todo.shopping": {"items": [
         {"summary": "Due in window", "uid": "1", "status": "needs_action", "due": (today + timedelta(days=3)).isoformat()},
         {"summary": "Due beyond window", "uid": "2", "status": "needs_action", "due": (today + timedelta(days=8)).isoformat()},
-        {"summary": "Overdue item", "uid": "3", "status": "needs_action", "due": (today - timedelta(days=2)).isoformat()},
-        {"summary": "No date item", "uid": "4", "status": "needs_action"},
+        {"summary": "Due yesterday", "uid": "3", "status": "needs_action", "due": (today - timedelta(days=1)).isoformat()},
+        {"summary": "Due four days ago", "uid": "4", "status": "needs_action", "due": (today - timedelta(days=4)).isoformat()},
+        {"summary": "No date item", "uid": "5", "status": "needs_action"},
     ]}}
     calls, _ = await setup(hass, td=td, ev={c: {"events": []} for c in CAL})
     _, data = await run(hass, calls)
     t = texts(data)
-    assert "Due in window" in t and "Overdue item" in t and "No date item" in t
-    assert "Due beyond window" not in t
+    assert "Due in window" in t and "Due yesterday" in t and "No date item" in t
+    assert "Due beyond window" not in t and "Due four days ago" not in t
     assert "Dec 03" not in t and "Thu 03 Dec" not in t
+
+
+async def test_days_behind_zero_leaves_out_overdue_tasks(hass):
+    today = dt_util.now().date()
+    td = {"todo.shopping": {"items": [
+        {"summary": "Due yesterday", "uid": "1", "status": "needs_action", "due": (today - timedelta(days=1)).isoformat()},
+        {"summary": "Due today", "uid": "2", "status": "needs_action", "due": today.isoformat()},
+    ]}}
+    calls, _ = await setup(hass, {"days_behind": 0}, td=td, ev={c: {"events": []} for c in CAL})
+    _, data = await run(hass, calls)
+    t = texts(data)
+    assert "Due today" in t
+    assert "Due yesterday" not in t
+
+
+async def test_days_behind_widens_the_overdue_window(hass):
+    today = dt_util.now().date()
+    td = {"todo.shopping": {"items": [
+        {"summary": "Due four days ago", "uid": "1", "status": "needs_action", "due": (today - timedelta(days=4)).isoformat()},
+    ]}}
+    calls, _ = await setup(hass, {"days_behind": 4}, td=td, ev={c: {"events": []} for c in CAL})
+    _, data = await run(hass, calls)
+    assert "Due four days ago" in texts(data)
 
 
 async def test_days_ahead_widens_the_task_window(hass):

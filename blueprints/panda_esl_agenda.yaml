@@ -26,7 +26,10 @@ blueprint:
     Today or the short day name. An item row has a checkbox, the summary, and
     the due day. An item due today has no day. An item due later starts with
     the short day name. An item that is overdue starts with the day name and
-    the date, in red. The text of a row that is too long for one line wraps to
+    the date, in red. An item due more days before today than Days behind
+    allows is left out. The default is one day, so an item due yesterday
+    stays and an item due two days ago does not. An item with no due date
+    stays. The text of a row that is too long for one line wraps to
     a second line when the panel has unused rows. Otherwise the text is cut
     with an ellipsis.
 
@@ -191,6 +194,19 @@ blueprint:
               max: 14
               step: 1
               mode: box
+        days_behind:
+          name: Days behind
+          description: >-
+            Days before today to include open to-do items from. 1 keeps an
+            item due yesterday. 0 leaves out every overdue item. An item
+            with no due date is kept.
+          default: 1
+          selector:
+            number:
+              min: 0
+              max: 14
+              step: 1
+              mode: box
         max_items:
           name: Maximum rows
           description: >-
@@ -344,6 +360,7 @@ variables:
   todo_entities: !input todo_entities
   title: !input title
   days_ahead: !input days_ahead
+  days_behind: !input days_behind
   display_size: !input display_size
   max_items: !input max_items
   icon_style: !input icon_style
@@ -431,7 +448,7 @@ actions:
             {% else %}
               {% set due_text = as_local(due).strftime('%a') %}
             {% endif %}
-            {% if days is none or days <= (days_ahead | int) %}
+            {% if days is none or (days >= -(days_behind | int) and days <= (days_ahead | int)) %}
             {% set raw = it.get('summary') or '' %}
             {% set ns.rows = ns.rows + [{
               'ts': as_timestamp(due) if due is not none else 4102444800, 'lead': due_text,
