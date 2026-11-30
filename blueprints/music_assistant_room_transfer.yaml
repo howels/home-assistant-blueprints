@@ -1,22 +1,41 @@
 blueprint:
-  name: Music Assistant - move music between rooms
+  name: Music Assistant - play, pause, move and disco by room
   author: howels
   domain: automation
   source_url: https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/music_assistant_room_transfer.yaml
   homeassistant:
     min_version: 2025.1.0
   description: >-
-    Moves the music that is playing in one room to another room by voice, and
-    starts a LedFX "disco" group for a room. The blueprint registers two sets of
-    Assist sentences. The Home Assistant conversation agent matches them before
+    Plays music in a room, pauses it, moves the music from one room to another, and
+    starts a LedFX "disco" group for a room, all by voice. The blueprint registers
+    four sets of Assist sentences. The Home Assistant conversation agent matches them before
     any built-in intent, so no language model is involved.
 
 
-    Transfer. "Transfer the music from the kitchen to the bathroom" and "move
-    the music from the kitchen to the bathroom" call music_assistant.transfer_queue.
-    The source is the playing Music Assistant player of the first room. The
-    target is the default player of the second room. "Move the music to the
-    bathroom" has no source room. The blueprint then uses the playing players in
+    Play. "Play underworld in the study" and "play album Dark Side in the kitchen"
+    call music_assistant.play_media on the room's output player. A request with no
+    type word plays an artist. The words artist, band or group select an artist.
+    Album, EP, record, compilation or single select an album. Track or song select a
+    track. Playlist selects a playlist. Radio, radio station or station select a radio
+    station. "By [the] [artist] <name>" after an album or track sets the artist.
+    A request with no type word and a "by" is a track, so "play Money by Pink Floyd in
+    the study" plays the track. A request that starts with "shuffle" turns shuffle on.
+    Any other play request turns it off. Without a room, the output is the room whose
+    area contains the Assist satellite, and otherwise the fallback player.
+
+
+    Pause. "Pause the music in the study" and "stop the music in the study" both call
+    media_player.media_pause. The target is the playing Music Assistant player of the
+    room, found as for a move source. When the room is in disco mode, the target is
+    the playing disco group, so every member pauses with it. Pausing a group player
+    pauses its members. The blueprint does not stop playback or clear the queue.
+
+
+    Transfer. "Transfer the music from the kitchen to the bathroom", "move the
+    kitchen music to the bathroom" and "move the music to the bathroom" call
+    music_assistant.transfer_queue. The source is the playing Music Assistant player
+    of the first room. The target is the output player of the second room. The
+    last form has no source room. The blueprint then uses the playing players in
     the area of the Assist satellite that heard the request, or all playing
     players when that area has none. It replies that it cannot tell which music
     to move when those players are playing different queues.
@@ -30,8 +49,16 @@ blueprint:
     field.
 
 
+    Output player. The output player of a room is its disco player while the room
+    is in disco mode, and otherwise its default player. A room is in disco mode when
+    its disco player is playing. Play requests and move requests that name the room
+    as the target use the output player. Only listed rooms are checked. Paused
+    counts as playing when Include paused is on.
+
+
     Rooms. Each room has spoken names, separated by commas, and a default player.
-    The default player receives the music when the room is the target. The
+    The default player receives the music when the room is the target and is not in
+    disco mode. The
     source search covers the default player, any other players listed for the
     room, and every Music Assistant player in the room's area. A room that is not
     listed is used as a source when a Home Assistant area has that name. It has
@@ -61,7 +88,8 @@ blueprint:
     is a template. The variables source_label, target_label, source_text, and
     target_text are available. source_text and target_text are what was spoken.
     The labels are the first spoken name of the room, or the spoken text when the
-    room is not listed.
+    room is not listed. For a play request, target_text is the spoken room. The
+    play reply also has media_title, destination_name and shuffle.
   input:
     rooms_section:
       name: Rooms
@@ -74,8 +102,9 @@ blueprint:
             One entry per room. Spoken names are separated by commas, for example
             "kitchen, the galley". The default player receives music moved to the
             room. The area adds that area's Music Assistant players to the source
-            search. Other players are extra sources. The Disco player overrides
-            the group found by name.
+            search, and links an Assist satellite in that area to the room. Other
+            players are extra sources. The Disco player overrides the group found by
+            name, and is the output while it is playing.
           default: []
           selector:
             object:
@@ -112,6 +141,16 @@ blueprint:
                     entity:
                       domain: media_player
                       integration: music_assistant
+        fallback_player:
+          name: Fallback player for play requests
+          description: >-
+            Used when a play request names no room and the satellite's area has no
+            room. Leave empty to reply that a room is needed.
+          default: ""
+          selector:
+            entity:
+              domain: media_player
+              integration: music_assistant
     sentences_section:
       name: Sentences
       icon: mdi:microphone
@@ -124,6 +163,7 @@ blueprint:
             without {source_room} moves the music that is playing now.
           default:
             - (transfer|move) [the] music from [the] {source_room} to [the] {target_room}
+            - (transfer|move) [the] {source_room} music to [the] {target_room}
             - (transfer|move) [the] music to [the] {target_room}
           selector:
             text:
@@ -133,6 +173,25 @@ blueprint:
           description: Use {room} for the room name.
           default:
             - disco in [the] {room}
+          selector:
+            text:
+              multiple: true
+        pause_sentences:
+          name: Pause sentences
+          description: >-
+            Use {room} for the room name. Pause and stop both pause playback.
+          default:
+            - (pause|stop) [the] music (in|on) [the] {room}
+          selector:
+            text:
+              multiple: true
+        play_sentences:
+          name: Play sentences
+          description: >-
+            Use {media_query} for the item and {room} for the room name. The
+            sentence must start with shuffle, play or listen to.
+          default:
+            - (shuffle|play|listen to) {media_query} [(in|on) [the ]{room}]
           selector:
             text:
               multiple: true
@@ -218,6 +277,32 @@ blueprint:
           selector:
             text:
               multiline: false
+        response_paused:
+          name: Paused
+          description: The variable source_label is available.
+          default: "Paused the music in the {{ source_label }}."
+          selector:
+            text:
+              multiline: false
+        response_played:
+          name: Playing
+          description: Variables media_title, destination_name and shuffle are available.
+          default: "{{ 'Shuffling' if shuffle else 'Playing' }} {{ media_title }} on {{ destination_name }}."
+          selector:
+            text:
+              multiline: false
+        response_no_item:
+          name: No item named
+          default: "I did not catch what to play."
+          selector:
+            text:
+              multiline: false
+        response_no_room:
+          name: No room for a play request
+          default: "Say which room to play it in."
+          selector:
+            text:
+              multiline: false
 mode: queued
 max: 3
 triggers:
@@ -227,23 +312,58 @@ triggers:
   - trigger: conversation
     command: !input disco_sentences
     id: disco
+  - trigger: conversation
+    command: !input pause_sentences
+    id: pause
+  - trigger: conversation
+    command: !input play_sentences
+    id: play
 actions:
   - alias: Read the request
     variables:
       rooms: !input rooms
       include_paused: !input include_paused
+      fallback_player: !input fallback_player
       kind: "{{ trigger.id }}"
       source_text: >-
-        {% set t = trigger.slots.room if trigger.id == 'disco' else trigger.slots.source_room %}
-        {{ t | default('') | string | lower | trim | regex_replace('^the ', '') }}
+        {% set t = trigger.slots.room if kind in ['disco', 'pause'] else (trigger.slots.source_room if kind == 'transfer' else '') %}
+        {{ t | default('', true) | string | lower | trim | regex_replace('^the( |$)', '') }}
       target_text: >-
-        {% set t = '' if trigger.id == 'disco' else trigger.slots.target_room %}
-        {{ t | default('') | string | lower | trim | regex_replace('^the ', '') }}
+        {% set t = trigger.slots.room if kind == 'play' else (trigger.slots.target_room if kind == 'transfer' else '') %}
+        {{ t | default('', true) | string | lower | trim | regex_replace('^the( |$)', '') }}
       source_key: "{{ source_text | slugify | regex_replace('^the_', '') }}"
       target_key: "{{ target_text | slugify | regex_replace('^the_', '') }}"
+      query: "{{ (trigger.slots.media_query | default('', true)) | string | trim }}"
+      shuffle: "{{ (trigger.sentence | default('', true) | lower | trim).startswith('shuffle ') }}"
+      satellite_area: "{{ (area_id(trigger.device_id) if trigger.device_id else '') or '' }}"
       allowed_states: "{{ ['playing', 'buffering'] + (['paused'] if include_paused else []) }}"
       non_audio_types: "{{ ['display', 'visualizer', 'light', 'source', 'controller', 'protocol'] }}"
       ma_players: "{{ integration_entities('music_assistant') | select('match', 'media_player') | list }}"
+  - alias: Read the item type and name
+    variables:
+      media: >-
+        {% set ns = namespace(kind='', title=query, artist='') %}
+        {% set kinds = [
+          ['artist', '^(the )?(artist|band|group) '],
+          ['album', '^(the )?(album|ep|record|compilation|single) '],
+          ['track', '^(the )?(track|song) '],
+          ['playlist', '^(the )?playlist '],
+          ['radio', '^(the )?(radio station|radio|station) ']
+        ] %}
+        {% for kind, pattern in kinds if not ns.kind %}
+          {% if query | lower | regex_search(pattern) %}
+            {% set ns.kind = kind %}
+            {% set ns.title = query | regex_replace(pattern, '', ignorecase=true) | trim %}
+          {% endif %}
+        {% endfor %}
+        {% if not ns.kind and ns.title | lower | regex_search(' by ') %}
+          {% set ns.kind = 'track' %}
+        {% endif %}
+        {% if ns.kind in ['album', 'track'] and ns.title | lower | regex_search(' by ') %}
+          {% set ns.artist = ns.title | regex_replace('^.*? by (the )?((artist|band|group) )?', '', ignorecase=true) | trim %}
+          {% set ns.title = ns.title | regex_replace(' by .*$', '', ignorecase=true) | trim %}
+        {% endif %}
+        {{ {'kind': ns.kind or 'artist', 'title': ns.title, 'artist': ns.artist} }}
   - alias: Find the rooms
     variables:
       source_room: >-
@@ -262,6 +382,16 @@ actions:
           {% endif %}
         {% endfor %}
         {{ ns.r }}
+      satellite_room: >-
+        {% set ns = namespace(r={}) %}
+        {% for room in rooms if not ns.r and satellite_area and kind == 'play' and not target_text %}
+          {% if (room.area | default('', true)) == satellite_area %}
+            {% set ns.r = room %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.r }}
+      focus_room: >-
+        {% if kind in ['disco', 'pause'] %}{{ source_room }}{% elif target_room %}{{ target_room }}{% else %}{{ satellite_room }}{% endif %}
   - alias: Find the source area and labels
     variables:
       source_area: >-
@@ -271,6 +401,41 @@ actions:
         {% if source_room %}{{ (source_room.names | default('')).split(',')[0] | trim }}{% else %}{{ source_text }}{% endif %}
       target_label: >-
         {% if target_room %}{{ (target_room.names | default('')).split(',')[0] | trim }}{% else %}{{ target_text }}{% endif %}
+  - alias: Find the disco group and the output player
+    variables:
+      disco_keys: >-
+        {% set raw = (focus_room.names | default('')) if focus_room else (source_text if kind in ['disco', 'pause'] else '') %}
+        {{ raw.split(',') | map('trim') | map('slugify') | map('regex_replace', '^the_', '') | map('replace', '_', '') | select | list }}
+      disco_player: >-
+        {% set ns = namespace(found='') %}
+        {% if focus_room and (focus_room.disco_player | default('', true)) %}
+          {% set ns.found = focus_room.disco_player %}
+        {% elif disco_keys %}
+          {% for g in ma_players | sort if not ns.found and state_attr(g, 'mass_player_type') == 'group' %}
+            {% set hay = (g | replace('media_player.', '')) ~ ' ' ~ (state_attr(g, 'friendly_name') or '') %}
+            {% set t = (hay | slugify).split('_') %}
+            {% set j = namespace(all=t) %}
+            {% for i in range(t | length) %}
+              {% if i + 1 < t | length %}{% set j.all = j.all + [t[i] ~ t[i + 1]] %}{% endif %}
+              {% if i + 2 < t | length %}{% set j.all = j.all + [t[i] ~ t[i + 1] ~ t[i + 2]] %}{% endif %}
+            {% endfor %}
+            {% if 'ledfx' in t and (disco_keys | select('in', j.all) | list | length) > 0 %}
+              {% set ns.found = g %}
+            {% endif %}
+          {% endfor %}
+        {% endif %}
+        {{ ns.found }}
+      disco_active: "{{ disco_player != '' and states(disco_player) in allowed_states }}"
+      destination: >-
+        {% if kind == 'disco' %}{{ disco_player }}{% elif disco_active %}{{ disco_player }}{% elif kind == 'pause' %}{% elif target_room %}{{ target_room.default_player | default('', true) }}{% elif kind == 'play' and not target_text %}{{ satellite_room.default_player if satellite_room else fallback_player }}{% endif %}
+      destination_name: "{{ (state_attr(destination, 'friendly_name') or destination) if destination else '' }}"
+      destination_state: "{{ states(destination) if destination else '' }}"
+      destination_type: "{{ state_attr(destination, 'mass_player_type') if destination else '' }}"
+      media_title: "{{ media.title }}"
+      play_data:
+        media_id: "{{ media.title }}"
+        media_type: "{{ media.kind }}"
+        artist: "{{ media.artist }}"
   - alias: Find the playing players
     variables:
       source_pool: >-
@@ -281,12 +446,14 @@ actions:
         {% if source_area %}
           {% set ns.p = ns.p + (area_entities(source_area | string) | select('in', ma_players) | list) %}
         {% endif %}
-        {% if not source_text %}
-          {% set sat = (area_id(trigger.device_id) if trigger.device_id else '') or '' %}
+        {% if kind == 'pause' and disco_active %}
+          {% set ns.p = ns.p + [disco_player] %}
+        {% endif %}
+        {% if not source_text and kind not in ['play', 'pause'] %}
           {% set found = namespace(sat=[], all=[]) %}
           {% for e in ma_players if states(e) in allowed_states %}
             {% set found.all = found.all + [e] %}
-            {% if sat and area_id(e) == sat %}{% set found.sat = found.sat + [e] %}{% endif %}
+            {% if satellite_area and area_id(e) == satellite_area %}{% set found.sat = found.sat + [e] %}{% endif %}
           {% endfor %}
           {% set ns.p = found.sat or found.all %}
         {% endif %}
@@ -320,41 +487,21 @@ actions:
           {% endif %}
         {% endif %}
         {{ {'player': ns.player, 'queue': ns.queue} }}
-  - alias: Find the disco group
-    variables:
-      disco_keys: >-
-        {% set raw = (source_room.names | default('')) if source_room else source_text %}
-        {{ raw.split(',') | map('trim') | map('slugify') | map('regex_replace', '^the_', '') | map('replace', '_', '') | select | list }}
-      disco_player: >-
-        {% set ns = namespace(found='') %}
-        {% if kind == 'disco' %}
-          {% if source_room and (source_room.disco_player | default('', true)) %}
-            {% set ns.found = source_room.disco_player %}
-          {% else %}
-            {% for g in ma_players | sort if not ns.found and state_attr(g, 'mass_player_type') == 'group' %}
-              {% set hay = (g | replace('media_player.', '')) ~ ' ' ~ (state_attr(g, 'friendly_name') or '') %}
-              {% set t = (hay | slugify).split('_') %}
-              {% set j = namespace(all=t) %}
-              {% for i in range(t | length) %}
-                {% if i + 1 < t | length %}{% set j.all = j.all + [t[i] ~ t[i + 1]] %}{% endif %}
-                {% if i + 2 < t | length %}{% set j.all = j.all + [t[i] ~ t[i + 1] ~ t[i + 2]] %}{% endif %}
-              {% endfor %}
-              {% if 'ledfx' in t and (disco_keys | select('in', j.all) | list | length) > 0 %}
-                {% set ns.found = g %}
-              {% endif %}
-            {% endfor %}
-          {% endif %}
-        {% endif %}
-        {{ ns.found }}
-      destination: >-
-        {% if kind == 'disco' %}{{ disco_player }}{% elif target_room %}{{ target_room.default_player | default('', true) }}{% endif %}
-      destination_name: "{{ (state_attr(destination, 'friendly_name') or destination) if destination else '' }}"
-      destination_state: "{{ states(destination) if destination else '' }}"
-      destination_type: "{{ state_attr(destination, 'mass_player_type') if destination else '' }}"
   - alias: Decide what to do
     variables:
       status: >-
-        {% if kind == 'disco' %}
+        {% if kind == 'play' %}
+          {% if not media.title or (media.title | lower).startswith(('in ', 'on ')) %}no_item
+          {% elif target_text and not destination %}unknown_target
+          {% elif not destination %}no_room
+          {% elif destination_state in ['unavailable', 'unknown'] %}target_unavailable
+          {% elif destination_type in non_audio_types %}cannot_play
+          {% else %}ok{% endif %}
+        {% elif kind == 'pause' %}
+          {% if not source_known %}unknown_room
+          {% elif not playing_pool %}nothing_playing
+          {% else %}ok{% endif %}
+        {% elif kind == 'disco' %}
           {% if not source_known %}unknown_room
           {% elif not destination %}no_disco_group
           {% elif not playing_pool %}nothing_playing
@@ -375,19 +522,42 @@ actions:
   - choose:
       - conditions: "{{ status == 'ok' }}"
         sequence:
-          - alias: Transfer the queue
-            action: music_assistant.transfer_queue
-            target:
-              entity_id: "{{ destination }}"
-            data:
-              source_player: "{{ chosen.player }}"
-              auto_play: !input auto_play
           - choose:
-              - conditions: "{{ kind == 'disco' }}"
+              - conditions: "{{ kind == 'play' }}"
                 sequence:
-                  - set_conversation_response: !input response_disco
+                  - alias: Play the item
+                    action: music_assistant.play_media
+                    target:
+                      entity_id: "{{ destination }}"
+                    data: "{{ dict(play_data.items() | selectattr('1')) }}"
+                  - alias: Set shuffle on the output player
+                    action: media_player.shuffle_set
+                    target:
+                      entity_id: "{{ destination }}"
+                    data:
+                      shuffle: "{{ shuffle }}"
+                  - set_conversation_response: !input response_played
+              - conditions: "{{ kind == 'pause' }}"
+                sequence:
+                  - alias: Pause the playing player
+                    action: media_player.media_pause
+                    target:
+                      entity_id: "{{ chosen.player }}"
+                  - set_conversation_response: !input response_paused
             default:
-              - set_conversation_response: !input response_moved
+              - alias: Transfer the queue
+                action: music_assistant.transfer_queue
+                target:
+                  entity_id: "{{ destination }}"
+                data:
+                  source_player: "{{ chosen.player }}"
+                  auto_play: !input auto_play
+              - choose:
+                  - conditions: "{{ kind == 'disco' }}"
+                    sequence:
+                      - set_conversation_response: !input response_disco
+                default:
+                  - set_conversation_response: !input response_moved
       - conditions: "{{ status == 'unknown_room' }}"
         sequence:
           - set_conversation_response: !input response_unknown_room
@@ -412,3 +582,9 @@ actions:
       - conditions: "{{ status == 'no_disco_group' }}"
         sequence:
           - set_conversation_response: !input response_no_disco_group
+      - conditions: "{{ status == 'no_item' }}"
+        sequence:
+          - set_conversation_response: !input response_no_item
+      - conditions: "{{ status == 'no_room' }}"
+        sequence:
+          - set_conversation_response: !input response_no_room

@@ -10,7 +10,9 @@ registry data and attributes the real integration sets:
   active_queue attribute to find the player that owns a queue;
 * the attributes mass_player_type and active_queue.
 
-A fake music_assistant.transfer_queue service records the calls. The last part of the file compares
+Fake music_assistant.transfer_queue, music_assistant.play_media, media_player.shuffle_set and
+media_player.media_pause
+services record the calls. The last part of the file compares
 the blueprint with an independent Python model over randomised worlds.
 """
 import asyncio
@@ -92,6 +94,9 @@ PLAYERS = {
 NON_AUDIO = {"display", "visualizer", "light", "source", "controller", "protocol"}
 
 calls = []
+plays = []
+shuffles = []
+pauses = []
 
 
 def ents(value):
@@ -124,6 +129,9 @@ def set_player(hass, object_id, state, queue="default", kind=None):
 async def setup(hass, playing=None, rooms=None, inputs=None, drop=(), no_device=(), foreign=None, delay=0):
     """Create players and the automation. Returns the satellite device IDs."""
     calls.clear()
+    plays.clear()
+    shuffles.clear()
+    pauses.clear()
     dest = Path(hass.config.path("blueprints/automation/howels"))
     dest.mkdir(parents=True, exist_ok=True)
     shutil.copy(BP, dest)
@@ -174,7 +182,7 @@ async def setup(hass, playing=None, rooms=None, inputs=None, drop=(), no_device=
     sat_entry = MockConfigEntry(domain="test")
     sat_entry.add_to_hass(hass)
     satellites = {}
-    for label, area in (("den", "den"), ("none", None)):
+    for label, area in (("den", "den"), ("garage", "garage"), ("none", None)):
         device = dev_reg.async_get_or_create(
             config_entry_id=sat_entry.entry_id, identifiers={("test", f"satellite_{label}")}
         )
@@ -192,9 +200,32 @@ async def setup(hass, playing=None, rooms=None, inputs=None, drop=(), no_device=
             }
         )
 
-    hass.services.async_register("music_assistant", "transfer_queue", transfer)
+    async def play_media(call):
+        record = {
+            "entity_id": ents(call.data.get("entity_id")),
+            "media_id": call.data.get("media_id"),
+            "media_type": call.data.get("media_type"),
+        }
+        if "artist" in call.data:
+            record["artist"] = call.data["artist"]
+        record["extra"] = sorted(set(call.data) - {"entity_id", "media_id", "media_type", "artist"})
+        plays.append(record)
 
-    blueprint_inputs = {"rooms": ROOMS if rooms is None else rooms}
+    async def shuffle_set(call):
+        shuffles.append({"entity_id": ents(call.data.get("entity_id")), "shuffle": call.data.get("shuffle")})
+
+    async def media_pause(call):
+        pauses.append({"entity_id": ents(call.data.get("entity_id"))})
+
+    hass.services.async_register("music_assistant", "transfer_queue", transfer)
+    hass.services.async_register("media_player", "media_pause", media_pause)
+    hass.services.async_register("music_assistant", "play_media", play_media)
+    hass.services.async_register("media_player", "shuffle_set", shuffle_set)
+
+    blueprint_inputs = {
+        "rooms": ROOMS if rooms is None else rooms,
+        "fallback_player": "media_player.garage_speaker",
+    }
     blueprint_inputs.update(inputs or {})
     assert await async_setup_component(hass, "homeassistant", {})
     assert await async_setup_component(hass, "conversation", {})
@@ -305,14 +336,20 @@ async def test_disco_sentences(hass, sentence):
     "sentence",
     [
         "move the furniture from the den to the cellar",
-        "play disco in the den",
         "disco",
         "disco music in the den",
         "transfer",
         "move the music",
         "move the music from the den",
-        "stop the music in the den",
-        "play the music from the den to the cellar",
+        "move the den to the cellar",
+        "move den music",
+        "play",
+        "pause the music",
+        "stop the music",
+        "pause",
+        "stop",
+        "pause den music",
+        "next track",
         "what is the music in the den",
         "turn the music off in the den",
     ],
@@ -321,6 +358,9 @@ async def test_sentences_that_must_not_run_the_blueprint(hass, sentence):
     await setup(hass, playing={"den_speaker": "playing"})
     await say(hass, sentence)
     assert calls == []
+    assert plays == []
+    assert shuffles == []
+    assert pauses == []
     assert not triggered(hass)
 
 
@@ -948,6 +988,671 @@ async def test_disco_unavailable_group_is_reported(hass):
     assert calls == []
 
 
+# --- move <room> music to <room> --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "move den music to the cellar",
+        "transfer den music to cellar",
+        "Move the den music to the cellar.",
+        "MOVE THE DEN MUSIC TO THE CELLAR",
+        "transfer the den music to the cellar",
+        "move the snug music to the cellar",
+    ],
+)
+async def test_room_music_to_room_sentences(hass, sentence):
+    await setup(hass, playing={"den_speaker": "playing"})
+    assert await say(hass, sentence) == "Moved the music from den to cellar."
+    assert calls == [
+        {
+            "entity_id": ["media_player.cellar_speaker"],
+            "source_player": "media_player.den_speaker",
+            "auto_play": True,
+        }
+    ]
+
+
+async def test_two_word_source_room_in_the_room_music_form(hass):
+    await setup(hass, playing={"living_speaker": "playing"})
+    assert await say(hass, "move the living room music to the den") == "Moved the music from living room to den."
+    assert calls[0]["source_player"] == "media_player.living_speaker"
+    assert calls[0]["entity_id"] == ["media_player.den_speaker"]
+
+
+async def test_room_music_form_with_an_unknown_source_room(hass):
+    await setup(hass, playing={"den_speaker": "playing"})
+    assert await say(hass, "move moon music to the cellar") == "I do not know a room called moon."
+    assert calls == []
+
+
+async def test_room_music_form_ignores_what_plays_elsewhere(hass):
+    await setup(hass, playing={"den_speaker": "playing", "hall_a": "playing"})
+    await say(hass, "move den music to the cellar")
+    assert calls[0]["source_player"] == "media_player.den_speaker"
+
+
+async def test_room_music_form_with_nothing_playing_in_that_room(hass):
+    await setup(hass, playing={"hall_a": "playing"})
+    assert await say(hass, "move den music to the cellar") == "Nothing is playing in the den."
+    assert calls == []
+
+
+async def test_the_article_is_not_read_as_a_source_room(hass):
+    # "move the music to the cellar" also fits "move {source_room} music to {target_room}".
+    await setup(hass, playing={"den_speaker": "playing"})
+    assert await say(hass, "move the music to the cellar") == "Moved the music to cellar."
+    assert calls[0]["source_player"] == "media_player.den_speaker"
+
+
+# --- play -------------------------------------------------------------------------------------
+
+
+def play(media_id, media_type, player, artist=None):
+    call = {"entity_id": [player], "media_id": media_id, "media_type": media_type, "extra": []}
+    if artist is not None:
+        call["artist"] = artist
+    return call
+
+
+@pytest.mark.parametrize(
+    ("sentence", "media_id"),
+    [
+        ("play underworld in the den", "underworld"),
+        ("Play Underworld in the den.", "Underworld"),
+        ("PLAY UNDERWORLD IN THE DEN", "UNDERWORLD"),
+        ("play underworld in den", "underworld"),
+        ("listen to underworld in the den", "underworld"),
+        ("play underworld on the den", "underworld"),
+        ("play the artist underworld in the den", "underworld"),
+        ("play artist underworld in the den", "underworld"),
+        ("play band underworld in the den", "underworld"),
+        ("play group underworld in the den", "underworld"),
+    ],
+)
+async def test_artist_sentences(hass, sentence, media_id):
+    await setup(hass)
+    assert await say(hass, sentence) == f"Playing {media_id} on Den speaker."
+    assert plays == [play(media_id, "artist", "media_player.den_speaker")]
+    assert shuffles == [{"entity_id": ["media_player.den_speaker"], "shuffle": False}]
+    assert calls == []
+
+
+async def test_artist_keeps_the_full_name(hass):
+    await setup(hass)
+    await say(hass, "play artist Iron Maiden in the den")
+    assert plays == [play("Iron Maiden", "artist", "media_player.den_speaker")]
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "play album Dark Side in the den",
+        "play the album Dark Side in the den",
+        "play record Dark Side in the den",
+        "play compilation Dark Side in the den",
+        "play ep Dark Side in the den",
+        "play single Dark Side in the den",
+    ],
+)
+async def test_album_words(hass, sentence):
+    await setup(hass)
+    await say(hass, sentence)
+    assert plays == [play("Dark Side", "album", "media_player.den_speaker")]
+
+
+@pytest.mark.parametrize(
+    "sentence", ["play track Money in the den", "play song Money in the den", "play the song Money in the den"]
+)
+async def test_track_words(hass, sentence):
+    await setup(hass)
+    await say(hass, sentence)
+    assert plays == [play("Money", "track", "media_player.den_speaker")]
+
+
+async def test_playlist(hass):
+    await setup(hass)
+    assert await say(hass, "play playlist Classic Rock in the den") == "Playing Classic Rock on Den speaker."
+    assert plays == [play("Classic Rock", "playlist", "media_player.den_speaker")]
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "play radio BBC Radio 1 in the den",
+        "play radio station BBC Radio 1 in the den",
+        "play the station BBC Radio 1 in the den",
+    ],
+)
+async def test_radio(hass, sentence):
+    await setup(hass)
+    await say(hass, sentence)
+    assert plays == [play("BBC Radio 1", "radio", "media_player.den_speaker")]
+
+
+@pytest.mark.parametrize(
+    ("sentence", "media_id", "kind", "artist"),
+    [
+        ("play album Dark Side by the artist Pink Floyd in the den", "Dark Side", "album", "Pink Floyd"),
+        ("play album Dark Side by Pink Floyd in the den", "Dark Side", "album", "Pink Floyd"),
+        ("play track Money by the band Pink Floyd in the den", "Money", "track", "Pink Floyd"),
+        ("play track Money by group Pink Floyd in the den", "Money", "track", "Pink Floyd"),
+        ("play Money by Pink Floyd in the den", "Money", "track", "Pink Floyd"),
+        ("play Money by the artist Pink Floyd in the den", "Money", "track", "Pink Floyd"),
+        ("play Money by Pink Floyd in the snug", "Money", "track", "Pink Floyd"),
+        ("Play Money By Pink Floyd on the den.", "Money", "track", "Pink Floyd"),
+        ("listen to Money by Pink Floyd in the den", "Money", "track", "Pink Floyd"),
+    ],
+)
+async def test_by_artist(hass, sentence, media_id, kind, artist):
+    await setup(hass)
+    await say(hass, sentence)
+    assert plays == [play(media_id, kind, "media_player.den_speaker", artist=artist)]
+
+
+async def test_a_track_by_an_artist_in_a_disco_room(hass):
+    await setup(hass, playing={"den_ledfx_group": "playing"})
+    await say(hass, "play Money by Pink Floyd in the den")
+    assert plays == [play("Money", "track", "media_player.den_ledfx_group", artist="Pink Floyd")]
+
+
+async def test_the_first_by_separates_the_title_and_the_artist(hass):
+    await setup(hass)
+    await say(hass, "play album Dark Side by Pink Floyd by Queen in the den")
+    assert plays == [play("Dark Side", "album", "media_player.den_speaker", artist="Pink Floyd by Queen")]
+
+
+async def test_shuffle_is_recognised_in_any_case(hass):
+    await setup(hass)
+    assert await say(hass, "SHUFFLE THE ALBUM DARK SIDE IN THE DEN") == "Shuffling DARK SIDE on Den speaker."
+    assert shuffles == [{"entity_id": ["media_player.den_speaker"], "shuffle": True}]
+
+
+async def test_a_room_with_no_default_player_is_not_played_on_the_fallback(hass):
+    rooms = [{"names": "den", "default_player": "", "area": "den"}]
+    await setup(hass, rooms=rooms)
+    assert await say(hass, "play underworld in the den") == "I have no default player for den."
+    assert plays == []
+
+
+async def test_by_is_not_split_for_an_artist_request(hass):
+    await setup(hass)
+    await say(hass, "play artist Crosby by Stills in the den")
+    assert plays == [play("Crosby by Stills", "artist", "media_player.den_speaker")]
+
+
+async def test_by_is_not_split_for_a_playlist(hass):
+    await setup(hass)
+    await say(hass, "play playlist Songs by Muse in the den")
+    assert plays == [play("Songs by Muse", "playlist", "media_player.den_speaker")]
+
+
+async def test_by_is_not_split_for_a_radio_station(hass):
+    await setup(hass)
+    await say(hass, "play radio Rock by Night in the den")
+    assert plays == [play("Rock by Night", "radio", "media_player.den_speaker")]
+
+
+async def test_leading_type_word_is_the_type(hass):
+    # Known limit: a name that starts with a type word is read with that type. Say the type
+    # word for the item to name the artist instead.
+    await setup(hass)
+    await say(hass, "play Album Art in the den")
+    assert plays == [play("Art", "album", "media_player.den_speaker")]
+    await say(hass, "play artist Album Art in the den")
+    assert plays[1] == play("Album Art", "artist", "media_player.den_speaker")
+
+
+async def test_shuffle_turns_shuffle_on(hass):
+    await setup(hass)
+    assert await say(hass, "shuffle the album Dark Side in the den") == "Shuffling Dark Side on Den speaker."
+    assert shuffles == [{"entity_id": ["media_player.den_speaker"], "shuffle": True}]
+    assert plays == [play("Dark Side", "album", "media_player.den_speaker")]
+
+
+async def test_shuffle_in_the_name_does_not_turn_shuffle_on(hass):
+    await setup(hass)
+    await say(hass, "play Shuffle Dance in the den")
+    assert shuffles == [{"entity_id": ["media_player.den_speaker"], "shuffle": False}]
+    assert plays == [play("Shuffle Dance", "artist", "media_player.den_speaker")]
+
+
+@pytest.mark.parametrize(
+    ("sentence", "player"),
+    [
+        ("play underworld in the den", "media_player.den_speaker"),
+        ("play underworld in the snug", "media_player.den_speaker"),
+        ("play underworld in the kitchen", "media_player.kitchen_speaker"),
+        ("play underworld in the living room", "media_player.living_speaker"),
+        ("play underworld on the cellar", "media_player.cellar_speaker"),
+        ("play underworld in the back porch area", "media_player.porch_speaker"),
+    ],
+)
+async def test_room_default_player_is_used(hass, sentence, player):
+    await setup(hass)
+    await say(hass, sentence)
+    assert plays == [play("underworld", "artist", player)]
+
+
+async def test_room_names_are_case_and_punctuation_insensitive(hass):
+    await setup(hass)
+    await say(hass, "play underworld in The Living Room.")
+    assert plays == [play("underworld", "artist", "media_player.living_speaker")]
+
+
+async def test_unknown_room_is_answered_and_nothing_plays(hass):
+    await setup(hass)
+    assert await say(hass, "play underworld in the moon") == "I have no default player for moon."
+    assert await say(hass, "play underworld in The Moon") == "I have no default player for moon."
+    assert plays == []
+    assert shuffles == []
+
+
+async def test_an_area_that_is_not_a_room_is_unknown_for_play(hass):
+    await setup(hass)
+    assert await say(hass, "play underworld in the garage") == "I have no default player for garage."
+    assert plays == []
+
+
+async def test_no_room_uses_the_fallback_player(hass):
+    await setup(hass)
+    assert await say(hass, "play underworld") == "Playing underworld on Garage speaker."
+    assert plays == [play("underworld", "artist", "media_player.garage_speaker")]
+
+
+async def test_no_room_uses_the_satellite_room(hass):
+    sats = await setup(hass)
+    await say(hass, "play underworld", device_id=sats["den"])
+    assert plays == [play("underworld", "artist", "media_player.den_speaker")]
+
+
+async def test_a_spoken_room_beats_the_satellite_room(hass):
+    sats = await setup(hass)
+    await say(hass, "play underworld in the kitchen", device_id=sats["den"])
+    assert plays == [play("underworld", "artist", "media_player.kitchen_speaker")]
+
+
+async def test_satellite_area_without_a_room_uses_the_fallback(hass):
+    sats = await setup(hass, inputs={"fallback_player": "media_player.hall_a"})
+    await say(hass, "play underworld", device_id=sats["garage"])
+    assert plays == [play("underworld", "artist", "media_player.hall_a")]
+
+
+async def test_satellite_without_an_area_uses_the_fallback(hass):
+    sats = await setup(hass)
+    await say(hass, "play underworld", device_id=sats["none"])
+    assert plays == [play("underworld", "artist", "media_player.garage_speaker")]
+
+
+async def test_an_unknown_spoken_room_is_answered_even_with_a_satellite_room(hass):
+    sats = await setup(hass)
+    assert await say(hass, "play underworld in the moon", device_id=sats["den"]) == "I have no default player for moon."
+    assert plays == []
+
+
+async def test_no_room_and_no_fallback_asks_for_a_room(hass):
+    await setup(hass, inputs={"fallback_player": ""})
+    assert await say(hass, "play underworld") == "Say which room to play it in."
+    assert plays == []
+    assert shuffles == []
+
+
+async def test_no_room_and_no_fallback_still_uses_the_satellite_room(hass):
+    sats = await setup(hass, inputs={"fallback_player": ""})
+    await say(hass, "play underworld", device_id=sats["den"])
+    assert plays == [play("underworld", "artist", "media_player.den_speaker")]
+
+
+async def test_two_rooms_with_the_same_name_use_the_first(hass):
+    rooms = [
+        {"names": "den", "default_player": "media_player.den_speaker"},
+        {"names": "den", "default_player": "media_player.kitchen_speaker"},
+    ]
+    await setup(hass, rooms=rooms)
+    await say(hass, "play underworld in the den")
+    assert plays == [play("underworld", "artist", "media_player.den_speaker")]
+
+
+async def test_no_rooms_configured_uses_the_fallback_player(hass):
+    await setup(hass, rooms=[])
+    await say(hass, "play underworld")
+    assert plays == [play("underworld", "artist", "media_player.garage_speaker")]
+
+
+async def test_play_with_no_item_is_answered_and_nothing_plays(hass):
+    await setup(hass)
+    assert await say(hass, "play in the den") == "I did not catch what to play."
+    assert await say(hass, "play on the den") == "I did not catch what to play."
+    assert plays == []
+    assert shuffles == []
+
+
+async def test_play_to_an_unavailable_output_is_refused(hass):
+    await setup(hass, playing={"den_speaker": "unavailable"})
+    assert await say(hass, "play underworld in the den") == "Den speaker is not available."
+    assert plays == []
+    assert shuffles == []
+
+
+async def test_play_to_an_output_that_cannot_play_audio_is_refused(hass):
+    await setup(hass)
+    assert await say(hass, "play underworld in the screen") == "Den display cannot play audio."
+    assert plays == []
+
+
+async def test_custom_play_replies(hass):
+    await setup(
+        hass,
+        inputs={
+            "response_played": "Now {{ media_title }} in {{ destination_name }}, shuffle {{ shuffle }}.",
+            "response_no_item": "What?",
+            "response_no_room": "Where?",
+        },
+    )
+    assert await say(hass, "shuffle underworld in the den") == "Now underworld in Den speaker, shuffle True."
+    assert await say(hass, "play in the den") == "What?"
+
+
+async def test_custom_no_room_reply(hass):
+    await setup(hass, inputs={"fallback_player": "", "response_no_room": "Where?"})
+    assert await say(hass, "play underworld") == "Where?"
+
+
+async def test_custom_play_sentence(hass):
+    await setup(hass, inputs={"play_sentences": ["put on {media_query} [in [the] {room}]"]})
+    assert await say(hass, "put on underworld in the den") == "Playing underworld on Den speaker."
+    assert plays == [play("underworld", "artist", "media_player.den_speaker")]
+    assert await say(hass, "play underworld in the den") != "Playing underworld on Den speaker."
+
+
+async def test_only_one_playback_per_request(hass):
+    await setup(hass)
+    await say(hass, "play album Dark Side by Pink Floyd in the den")
+    assert len(plays) == 1
+    assert len(shuffles) == 1
+
+
+async def test_play_requests_spoken_together_are_all_played(hass):
+    await setup(hass, delay=0.05)
+    await asyncio.gather(
+        say(hass, "play underworld in the den"),
+        say(hass, "play album Dark Side in the kitchen"),
+        say(hass, "play playlist Classic Rock in the cellar"),
+    )
+    assert sorted(p["entity_id"][0] for p in plays) == [
+        "media_player.cellar_speaker",
+        "media_player.den_speaker",
+        "media_player.kitchen_speaker",
+    ]
+
+
+# --- output player: disco mode ----------------------------------------------------------------
+
+
+async def test_play_uses_the_disco_group_while_the_room_is_in_disco_mode(hass):
+    await setup(hass, playing={"den_ledfx_group": "playing"})
+    assert await say(hass, "play underworld in the den") == "Playing underworld on Den LedFX group."
+    assert plays == [play("underworld", "artist", "media_player.den_ledfx_group")]
+    assert shuffles == [{"entity_id": ["media_player.den_ledfx_group"], "shuffle": False}]
+
+
+async def test_shuffle_goes_to_the_disco_group(hass):
+    await setup(hass, playing={"den_ledfx_group": "playing"})
+    await say(hass, "shuffle underworld in the den")
+    assert shuffles == [{"entity_id": ["media_player.den_ledfx_group"], "shuffle": True}]
+
+
+@pytest.mark.parametrize("state", ["idle", "off", "unavailable", "paused", "standby"])
+async def test_play_uses_the_default_player_when_the_disco_group_is_not_playing(hass, state):
+    await setup(hass, playing={"den_ledfx_group": state})
+    await say(hass, "play underworld in the den")
+    assert plays == [play("underworld", "artist", "media_player.den_speaker")]
+
+
+async def test_a_paused_disco_group_counts_when_paused_is_included(hass):
+    await setup(hass, playing={"den_ledfx_group": "paused"}, inputs={"include_paused": True})
+    await say(hass, "play underworld in the den")
+    assert plays == [play("underworld", "artist", "media_player.den_ledfx_group")]
+
+
+async def test_a_buffering_disco_group_counts(hass):
+    await setup(hass, playing={"den_ledfx_group": "buffering"})
+    await say(hass, "play underworld in the den")
+    assert plays == [play("underworld", "artist", "media_player.den_ledfx_group")]
+
+
+async def test_the_disco_group_found_by_name_is_the_one_checked(hass):
+    # Another group whose name has a LedFX token for the den does not make the room a disco room
+    # while the group the disco command would use is idle.
+    await setup(hass, playing={"den_ledfx_sendspin": "playing"})
+    await say(hass, "play underworld in the den")
+    assert plays == [play("underworld", "artist", "media_player.den_speaker")]
+
+
+async def test_a_disco_group_of_another_room_does_not_capture_the_request(hass):
+    await setup(hass, playing={"den_ledfx_group": "playing"})
+    await say(hass, "play underworld in the cellar")
+    assert plays == [play("underworld", "artist", "media_player.cellar_speaker")]
+
+
+async def test_a_disco_group_is_found_through_any_name_of_the_room(hass):
+    rooms = [{"names": "snug, den", "default_player": "media_player.den_speaker"}]
+    await setup(hass, rooms=rooms, playing={"den_ledfx_group": "playing"})
+    await say(hass, "play underworld in the snug")
+    assert plays == [play("underworld", "artist", "media_player.den_ledfx_group")]
+
+
+async def test_an_explicit_disco_player_is_used_while_it_plays(hass):
+    await setup(hass, playing={"attic_show": "playing"})
+    await say(hass, "play underworld in the attic")
+    assert plays == [play("underworld", "artist", "media_player.attic_show")]
+
+
+async def test_an_explicit_disco_player_that_is_idle_is_not_the_output(hass):
+    await setup(hass)
+    await say(hass, "play underworld in the attic")
+    assert plays == [play("underworld", "artist", "media_player.attic_speaker")]
+
+
+async def test_a_room_without_a_disco_group_plays_on_its_default_player(hass):
+    await setup(hass, playing={"hall_ledfx": "playing", "loft_speaker": "playing"})
+    await say(hass, "play underworld in the loft")
+    assert plays == [play("underworld", "artist", "media_player.loft_speaker")]
+
+
+async def test_the_satellite_room_uses_its_disco_group(hass):
+    sats = await setup(hass, playing={"den_ledfx_group": "playing"})
+    await say(hass, "play underworld", device_id=sats["den"])
+    assert plays == [play("underworld", "artist", "media_player.den_ledfx_group")]
+
+
+async def test_the_fallback_player_is_not_replaced_by_a_disco_group(hass):
+    await setup(hass, playing={"garage_ledfx": "playing"})
+    await say(hass, "play underworld")
+    assert plays == [play("underworld", "artist", "media_player.garage_speaker")]
+
+
+async def test_a_disco_group_that_cannot_play_audio_is_refused(hass):
+    await setup(hass, playing={"attic_show": "playing"})
+    set_player(hass, "attic_show", "playing", kind="visualizer")
+    assert await say(hass, "play underworld in the attic") == "Attic show cannot play audio."
+    assert plays == []
+
+
+async def test_move_to_a_room_in_disco_mode_uses_its_disco_group(hass):
+    await setup(hass, playing={"hall_a": "playing", "cellar_party": "playing"})
+    assert await say(hass, "move the music from the hall to the cellar") == "Moved the music from hall to cellar."
+    assert calls == [
+        {"entity_id": ["media_player.cellar_party"], "source_player": "media_player.hall_sync", "auto_play": True}
+    ]
+
+
+async def test_move_to_a_room_in_disco_mode_without_a_source_room(hass):
+    # The disco group is itself playing music, so two queues are playing and the request is
+    # ambiguous. Name the source room to move one of them.
+    await setup(hass, playing={"den_speaker": "playing", "cellar_party": "playing"})
+    assert await say(hass, "move the music to the cellar") == "Music is playing in more than one place. Say which room to move it from."
+    assert calls == []
+
+
+async def test_move_to_a_room_in_disco_mode_with_no_other_music_is_the_same_queue(hass):
+    await setup(hass, playing={"cellar_party": "playing"})
+    assert await say(hass, "move the music to the cellar") == "That music is already playing there."
+    assert calls == []
+
+
+async def test_move_room_music_to_a_room_in_disco_mode(hass):
+    await setup(hass, playing={"den_speaker": "playing", "cellar_party": "playing"})
+    await say(hass, "move den music to the cellar")
+    assert calls[0]["entity_id"] == ["media_player.cellar_party"]
+    assert calls[0]["source_player"] == "media_player.den_speaker"
+
+
+async def test_move_to_a_room_whose_disco_group_is_idle_uses_the_default_player(hass):
+    await setup(hass, playing={"den_speaker": "playing"})
+    await say(hass, "move the music to the cellar")
+    assert calls[0]["entity_id"] == ["media_player.cellar_speaker"]
+
+
+async def test_move_into_the_group_that_already_has_the_queue_is_refused(hass):
+    # The cellar disco group owns queue sync_cellar and the hall speaker already plays it.
+    await setup(hass, playing={"cellar_party": "playing", "hall_a": ("playing", "sync_cellar")})
+    assert await say(hass, "move the music from the hall to the cellar") == "That music is already playing there."
+    assert calls == []
+
+
+async def test_a_move_from_a_disco_room_still_moves_its_music(hass):
+    # The cellar speaker plays the queue that the disco group owns, as a group member does.
+    await setup(hass, playing={"cellar_party": "playing", "cellar_speaker": ("playing", "sync_cellar")})
+    await say(hass, "move cellar music to the den")
+    assert calls[0]["entity_id"] == ["media_player.den_speaker"]
+    assert calls[0]["source_player"] == "media_player.cellar_party"
+
+
+async def test_the_disco_command_is_unchanged_in_disco_mode(hass):
+    await setup(hass, playing={"den_speaker": "playing", "den_ledfx_group": "playing"})
+    await say(hass, "disco in the den")
+    assert len(calls) == 1
+    assert calls[0]["entity_id"] == ["media_player.den_ledfx_group"]
+    assert calls[0]["source_player"] == "media_player.den_speaker"
+
+
+# --- pause and stop ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "pause the music in the den",
+        "stop the music in the den",
+        "pause music in the den",
+        "stop music in den",
+        "Pause the music on the den.",
+        "STOP THE MUSIC IN THE DEN",
+        "pause the music in the snug",
+    ],
+)
+async def test_pause_and_stop_sentences(hass, sentence):
+    await setup(hass, playing={"den_speaker": "playing", "cellar_speaker": "playing"})
+    assert await say(hass, sentence) == "Paused the music in the den."
+    assert pauses == [{"entity_id": ["media_player.den_speaker"]}]
+    assert calls == []
+    assert plays == []
+
+
+async def test_pause_pauses_the_queue_owner_of_a_group(hass):
+    await setup(hass, playing={"hall_a": "playing", "hall_sync": "playing"})
+    await say(hass, "pause the music in the hall")
+    assert pauses == [{"entity_id": ["media_player.hall_sync"]}]
+
+
+async def test_pause_in_an_area_that_is_not_a_room(hass):
+    await setup(hass, playing={"garage_speaker": "playing"})
+    assert await say(hass, "pause the music in the garage") == "Paused the music in the garage."
+    assert pauses == [{"entity_id": ["media_player.garage_speaker"]}]
+
+
+async def test_pause_uses_the_extra_players_of_the_room(hass):
+    await setup(hass, playing={"kitchen_radio": "playing"})
+    await say(hass, "stop the music in the kitchen")
+    assert pauses == [{"entity_id": ["media_player.kitchen_radio"]}]
+
+
+async def test_pause_with_nothing_playing_in_the_room(hass):
+    await setup(hass, playing={"hall_a": "playing"})
+    assert await say(hass, "pause the music in the den") == "Nothing is playing in the den."
+    assert pauses == []
+
+
+@pytest.mark.parametrize("state", ["idle", "off", "unavailable", "paused"])
+async def test_pause_ignores_players_that_are_not_playing(hass, state):
+    await setup(hass, playing={"den_speaker": state})
+    assert await say(hass, "pause the music in the den") == "Nothing is playing in the den."
+    assert pauses == []
+
+
+async def test_pause_counts_a_paused_player_when_paused_is_included(hass):
+    await setup(hass, playing={"den_speaker": "paused"}, inputs={"include_paused": True})
+    await say(hass, "pause the music in the den")
+    assert pauses == [{"entity_id": ["media_player.den_speaker"]}]
+
+
+async def test_pause_in_an_unknown_room(hass):
+    await setup(hass, playing={"den_speaker": "playing"})
+    assert await say(hass, "pause the music in the moon") == "I do not know a room called moon."
+    assert pauses == []
+
+
+async def test_pause_pauses_the_disco_group(hass):
+    await setup(hass, playing={"den_ledfx_group": "playing"})
+    assert await say(hass, "pause the music in the den") == "Paused the music in the den."
+    assert pauses == [{"entity_id": ["media_player.den_ledfx_group"]}]
+
+
+async def test_pause_pauses_the_disco_group_when_a_member_also_plays_its_queue(hass):
+    await setup(hass, playing={"den_ledfx_group": "playing", "den_speaker": ("playing", "sync_den")})
+    await say(hass, "pause the music in the den")
+    assert pauses == [{"entity_id": ["media_player.den_ledfx_group"]}]
+
+
+async def test_pause_ignores_an_idle_disco_group(hass):
+    await setup(hass, playing={"den_ledfx_group": "idle"})
+    assert await say(hass, "pause the music in the den") == "Nothing is playing in the den."
+    assert pauses == []
+
+
+async def test_pause_pauses_an_explicit_disco_player(hass):
+    await setup(hass, playing={"attic_show": "playing"})
+    await say(hass, "stop the music in the attic")
+    assert pauses == [{"entity_id": ["media_player.attic_show"]}]
+
+
+async def test_pause_finds_the_disco_group_of_an_area_that_is_not_a_room(hass):
+    await setup(hass, playing={"garage_ledfx": "playing"})
+    await say(hass, "pause the music in the garage")
+    assert pauses == [{"entity_id": ["media_player.garage_ledfx"]}]
+
+
+async def test_pause_does_not_touch_the_disco_group_of_another_room(hass):
+    await setup(hass, playing={"cellar_party": "playing"})
+    assert await say(hass, "pause the music in the den") == "Nothing is playing in the den."
+    assert pauses == []
+
+
+async def test_custom_pause_reply_and_sentence(hass):
+    await setup(
+        hass,
+        playing={"den_speaker": "playing"},
+        inputs={
+            "pause_sentences": ["hush {room}"],
+            "response_paused": "Quiet in the {{ source_label }}.",
+        },
+    )
+    assert await say(hass, "hush the den") == "Quiet in the den."
+    assert pauses == [{"entity_id": ["media_player.den_speaker"]}]
+
+
 # --- running several commands ----------------------------------------------------------------
 
 
@@ -980,6 +1685,18 @@ async def test_commands_spoken_together_are_all_run(hass):
 # returns a set of outcomes because the blueprint does not define the order of players that share an
 # area, or of group players that share a queue.
 
+PLAY_ITEMS = [
+    ("underworld", ("underworld", "artist", None)),
+    ("artist Iron Maiden", ("Iron Maiden", "artist", None)),
+    ("album Dark Side", ("Dark Side", "album", None)),
+    ("album Dark Side by Pink Floyd", ("Dark Side", "album", "Pink Floyd")),
+    ("Money by Pink Floyd", ("Money", "track", "Pink Floyd")),
+    ("song Money by the band Pink Floyd", ("Money", "track", "Pink Floyd")),
+    ("playlist Classic Rock", ("Classic Rock", "playlist", None)),
+    ("radio BBC Radio 1", ("BBC Radio 1", "radio", None)),
+    ("", None),
+]
+
 SPOKEN = [
     "den", "snug", "cellar", "hall", "loft", "attic", "living room", "kitchen", "sync", "screen",
     "garage", "moon", "back porch area",
@@ -988,7 +1705,8 @@ REPLY_CLASS = [
     ("Moved", "ok"), ("Disco in", "ok"), ("I do not know a room", "unknown_room"),
     ("I have no default player", "unknown_target"), ("Nothing is playing", "nothing_playing"),
     ("Music is playing in more than one", "ambiguous"), ("That music is already", "same"),
-    ("I cannot find a LedFX group", "no_disco_group"),
+    ("I cannot find a LedFX group", "no_disco_group"), ("Playing", "ok"), ("Shuffling", "ok"),
+    ("I did not catch", "no_item"), ("Say which room", "no_room"), ("Paused", "ok"),
 ]
 
 
@@ -1073,29 +1791,78 @@ def model(world, include_paused, kind, source_name, target_name, sat_area):
         }
         return (groups or {first}), queue
 
+    def find_disco(room, name):
+        """The group player that the disco command uses for a room."""
+        if room and room.get("disco_player"):
+            return obj(room["disco_player"])
+        if not (room or name):
+            return None
+        names = room["names"] if room else name
+        keys = [slug(n.strip()).replace("_", "") for n in names.split(",")]
+        keys = [k for k in keys if k]
+        for g in world.ids:
+            if world.states[g] is None or world.kinds[g] != "group":
+                continue
+            tokens = slug(f"{g} {PLAYERS[g][3]}").split("_")
+            joins = list(tokens)
+            for i in range(len(tokens)):
+                if i + 1 < len(tokens):
+                    joins.append(tokens[i] + tokens[i + 1])
+                if i + 2 < len(tokens):
+                    joins.append(tokens[i] + tokens[i + 1] + tokens[i + 2])
+            if "ledfx" in tokens and any(k in joins for k in keys):
+                return g
+        return None
+
+    def output(room):
+        """The disco group while the room is in disco mode, otherwise the default player."""
+        disco = find_disco(room, None)
+        if disco and is_playing(disco):
+            return disco
+        return obj(room["default_player"]) if room else None
+
+    if kind == "pause":
+        if not known:
+            return {("unknown_room", None, None)}
+        disco = find_disco(source_room, source_name)
+        ordered = []
+        if source_room:
+            ordered = [obj(source_room["default_player"])] + [obj(e) for e in source_room.get("extra_players", [])]
+        playing_ordered = [o for o in ordered if is_playing(o)]
+        area_playing = [o for o in area_players(source_area) if is_playing(o)] if source_area else []
+        if playing_ordered:
+            firsts = [playing_ordered[0]]
+        elif area_playing:
+            firsts = area_playing
+        elif disco and is_playing(disco):
+            firsts = [disco]
+        else:
+            return {("nothing_playing", None, None)}
+        return {("ok", s, None) for first in firsts for s in chosen_sources(first)[0]}
+
+    if kind == "play":
+        sat_room = next((r for r in ROOMS if sat_area and r.get("area") == sat_area), None)
+        query = source_name or ""
+        if not query or query.lower().startswith(("in ", "on ")):
+            return {("no_item", None, None)}
+        if target_key and not target_room:
+            return {("unknown_target", None, None)}
+        if target_room:
+            destination = output(target_room)
+        elif sat_room:
+            destination = output(sat_room)
+        else:
+            destination = "garage_speaker"
+        if world.state(destination) in ("unavailable", "unknown"):
+            return {("target_unavailable", None, None)}
+        if world.kinds[destination] in NON_AUDIO:
+            return {("cannot_play", None, None)}
+        return {("ok", None, destination)}
+
     if kind == "disco":
-        destination = None
-        if source_room and source_room.get("disco_player"):
-            destination = obj(source_room["disco_player"])
-        elif source_key:
-            names = source_room["names"] if source_room else source_name
-            keys = [slug(n.strip()).replace("_", "") for n in names.split(",")]
-            keys = [k for k in keys if k]
-            for g in world.ids:
-                if world.states[g] is None or world.kinds[g] != "group":
-                    continue
-                tokens = slug(f"{g} {PLAYERS[g][3]}").split("_")
-                joins = list(tokens)
-                for i in range(len(tokens)):
-                    if i + 1 < len(tokens):
-                        joins.append(tokens[i] + tokens[i + 1])
-                    if i + 2 < len(tokens):
-                        joins.append(tokens[i] + tokens[i + 1] + tokens[i + 2])
-                if "ledfx" in tokens and any(k in joins for k in keys):
-                    destination = g
-                    break
+        destination = find_disco(source_room, source_name if source_key else None) if source_key else None
     else:
-        destination = obj(target_room["default_player"]) if target_room else None
+        destination = output(target_room)
 
     outcomes = set()
     for first in firsts or [None]:
@@ -1153,7 +1920,7 @@ def random_world(rnd):
 
 
 def random_request(rnd):
-    kind = rnd.choices(["transfer", "move", "disco"], weights=[55, 25, 20])[0]
+    kind = rnd.choices(["transfer", "move", "disco", "play", "room_music", "pause"], weights=[25, 12, 12, 25, 8, 18])[0]
     the = lambda: rnd.choice(["the ", ""])  # noqa: E731
     case = lambda s: rnd.choice([s, s.title(), s.upper()])  # noqa: E731
     verb = rnd.choice(["move", "transfer"])
@@ -1164,6 +1931,22 @@ def random_request(rnd):
     if kind == "move":
         dst = rnd.choice(SPOKEN)
         return "transfer", None, dst, case(f"{verb} {music} to {the()}{dst}")
+    if kind == "pause":
+        room = rnd.choice(SPOKEN)
+        return "pause", room, None, case(f"{rnd.choice(['pause', 'stop'])} {music} in {the()}{room}")
+    if kind == "room_music":
+        src, dst = rnd.choice(SPOKEN), rnd.choice(SPOKEN)
+        return "transfer", src, dst, case(f"{verb} {the()}{src} music to {the()}{dst}")
+    if kind == "play":
+        query, expected = rnd.choice(PLAY_ITEMS)
+        room = rnd.choice(SPOKEN + [None, None])
+        if not query and not room:
+            room = rnd.choice(SPOKEN)
+        shuffle = rnd.random() < 0.2
+        verb = "shuffle" if shuffle else rnd.choice(["play", "listen to"])
+        preposition = rnd.choice(["in", "on"])
+        text = " ".join(filter(None, [verb, query] + ([preposition, the() + room] if room else [])))
+        return "play", query, room, text, expected, shuffle
     room = rnd.choice(SPOKEN)
     return "disco", room, None, case(f"disco in {the()}{room}")
 
@@ -1173,29 +1956,55 @@ def random_request(rnd):
 async def test_blueprint_agrees_with_the_model(hass, include_paused, seed):
     sats = await setup(hass, inputs={"include_paused": include_paused})
     rnd = random.Random(seed * 1000 + int(include_paused))
-    sat_choices = [(None, None), (sats["den"], "den"), (sats["none"], None)]
+    sat_choices = [(None, None), (sats["den"], "den"), (sats["garage"], "garage"), (sats["none"], None)]
     seen = set()
-    for i in range(220):
+    disco_groups = {o for o in PLAYERS if PLAYERS[o][0] == "group" and ("ledfx" in o or o in ("attic_show", "cellar_party"))}
+    for i in range(300):
         world = random_world(rnd)
         for o in PLAYERS:
             set_player(hass, o, world.states[o], world.queues[o], kind=world.kinds[o])
-        kind, src, dst, text = random_request(rnd)
+        kind, src, dst, text, *play_args = random_request(rnd)
         device_id, sat_area = rnd.choice(sat_choices)
         calls.clear()
+        plays.clear()
+        shuffles.clear()
+        pauses.clear()
         reply = await say(hass, text, device_id=device_id)
         status = classify(reply)
         outcomes = model(world, include_paused, kind, src, dst, sat_area)
-        actual = (
-            status,
-            calls[0]["source_player"].removeprefix("media_player.") if calls else None,
-            calls[0]["entity_id"][0].removeprefix("media_player.") if calls else None,
-        )
-        assert len(calls) == (1 if status == "ok" else 0), (i, text, reply, calls)
+        if kind == "pause":
+            actual = (status, pauses[0]["entity_id"][0].removeprefix("media_player.") if pauses else None, None)
+            assert len(pauses) == (1 if status == "ok" else 0), (i, text, reply, pauses)
+            assert calls == [] and plays == [] and shuffles == [], (i, text)
+        elif kind == "play":
+            actual = (status, None, plays[0]["entity_id"][0].removeprefix("media_player.") if plays else None)
+            assert len(plays) == len(shuffles) == (1 if status == "ok" else 0), (i, text, reply, plays, shuffles)
+            assert calls == [], (i, text, calls)
+            if plays:
+                media_id, media_type, artist = play_args[0]
+                assert plays[0]["media_id"] == media_id, (i, text, plays)
+                assert plays[0]["media_type"] == media_type, (i, text, plays)
+                assert plays[0].get("artist") == artist, (i, text, plays)
+                assert shuffles[0]["shuffle"] is play_args[1], (i, text, shuffles)
+                assert shuffles[0]["entity_id"] == plays[0]["entity_id"]
+        else:
+            actual = (
+                status,
+                calls[0]["source_player"].removeprefix("media_player.") if calls else None,
+                calls[0]["entity_id"][0].removeprefix("media_player.") if calls else None,
+            )
+            assert len(calls) == (1 if status == "ok" else 0), (i, text, reply, calls)
+            assert plays == [] and shuffles == [] and pauses == [], (i, text, plays)
         assert actual in outcomes, f"iteration {i}: {text!r} sat={sat_area} -> {actual} not in {sorted(outcomes, key=str)}"
         seen.add(status)
+        if status == "ok" and kind not in ("disco", "pause") and actual[2] in disco_groups:
+            seen.add(f"{kind}_to_disco")
+        if status == "ok" and kind == "pause" and actual[1] in disco_groups:
+            seen.add("pause_disco")
     # Every outcome must occur, otherwise the comparison proves little.
     expected = {
         "ok", "same", "nothing_playing", "unknown_room", "unknown_target",
-        "no_disco_group", "ambiguous", "target_unavailable", "cannot_play",
+        "no_disco_group", "ambiguous", "target_unavailable", "cannot_play", "no_item",
+        "play_to_disco", "transfer_to_disco", "pause_disco",
     }
     assert seen >= expected, expected - seen
