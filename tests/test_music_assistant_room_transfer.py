@@ -237,7 +237,12 @@ async def setup(hass, playing=None, rooms=None, inputs=None, drop=(), no_device=
         # Music Assistant ranks by "artist - title" when the call names an artist. A result keyed by
         # (title, artist) is returned only for such a call.
         found = results.get((name.lower(), (call.data.get("artist") or "").lower()), results.get(name.lower(), []))
-        return {"artists": [], "albums": [], "playlists": [], "radio": [], "tracks": found}
+        key = {"track": "tracks", "artist": "artists", "album": "albums", "playlist": "playlists", "radio": "radio"}[
+            call.data["media_type"][0]
+        ]
+        response = {"artists": [], "albums": [], "playlists": [], "radio": [], "tracks": []}
+        response[key] = found
+        return response
 
     if results is not None:
         hass.services.async_register("music_assistant", "search", music_search, supports_response=SupportsResponse.ONLY)
@@ -1764,7 +1769,7 @@ async def test_a_title_of_two_words_is_searched_once(hass):
 
 async def test_the_artist_must_match_the_spoken_artist(hass):
     await setup(hass, results={"money": [track("Money", "library://track/202", "Other Band")]})
-    assert await say(hass, "play Money by Pink Floyd in the den") == "I cannot find Money by Pink Floyd in Music Assistant."
+    assert await say(hass, "play Money by Pink Floyd in the den") == "I cannot find the track Money by Pink Floyd in Music Assistant."
     assert plays == []
     assert shuffles == []
 
@@ -1773,14 +1778,14 @@ async def test_no_matching_track_is_answered_and_nothing_plays(hass):
     rooms = [{"names": "study", "default_player": "media_player.den_speaker"}]
     await setup(hass, rooms=rooms, results={})
     reply = await say(hass, "play the sidewinder sleeps tonight by R. E. M. in the study")
-    assert reply == "I cannot find sidewinder sleeps tonight by R.E.M. in Music Assistant."
+    assert reply == "I cannot find the track sidewinder sleeps tonight by R.E.M. in Music Assistant."
     assert plays == []
     assert searches == ["sidewinder sleeps tonight", "sidewinder sleeps"]
 
 
 async def test_a_failed_search_is_answered_and_nothing_plays(hass):
     await setup(hass, results="error")
-    assert await say(hass, "play Money by Pink Floyd in the den") == "I cannot find Money by Pink Floyd in Music Assistant."
+    assert await say(hass, "play Money by Pink Floyd in the den") == "Music Assistant did not answer the search for Money."
     assert plays == []
 
 
@@ -1822,11 +1827,13 @@ async def test_an_exact_title_beats_an_earlier_partial_match(hass):
     assert plays[0]["media_id"] == "library://track/402"
 
 
-async def test_artists_are_not_searched_first(hass):
-    await setup(hass, results=SEARCH_RESULTS)
-    await say(hass, "play underworld in the den")
-    assert searches == []
-    assert plays == [play("underworld", "artist", "media_player.den_speaker")]
+async def test_an_artist_request_searches_for_artists(hass):
+    results = {"underworld": [{"media_type": "artist", "name": "Underworld", "uri": "library://artist/9"}]}
+    await setup(hass, results=results)
+    assert await say(hass, "play underworld in the den") == "Playing Underworld on Den speaker."
+    assert searches == ["underworld"]
+    assert search_calls[0]["media_type"] == ["artist"]
+    assert plays == [play("library://artist/9", "artist", "media_player.den_speaker")]
 
 
 # --- running several commands ----------------------------------------------------------------
@@ -2024,6 +2031,151 @@ async def test_a_track_request_without_an_artist_sends_no_artist(hass):
     await say(hass, "play track Money in the den")
     assert "artist" not in search_calls[0]
     assert search_calls[0]["limit"] == 25
+
+
+def item(kind, name, uri, *artists):
+    result = {"media_type": kind, "name": name, "uri": uri}
+    if artists:
+        result["artists"] = [{"name": a} for a in artists]
+    return result
+
+
+async def test_spoken_numbers_find_an_artist_named_with_digits(hass):
+    results = {
+        ("65 days of static", ""): [item("artist", "65daysofstatic", "library://artist/5")],
+        "sixty five days of static": [item("artist", "Sixty Five Dollars", "library://artist/6")],
+    }
+    await setup(hass, results=results)
+    assert await say(hass, "play sixty five days of static in the den") == "Playing 65daysofstatic on Den speaker."
+    assert plays == [play("library://artist/5", "artist", "media_player.den_speaker")]
+    assert searches == ["sixty five days of static", "65 days of static", "sixty five", "65 days"]
+
+
+async def test_a_hyphenated_spoken_number_is_converted(hass):
+    results = {("65 days of static", ""): [item("artist", "65daysofstatic", "library://artist/5")]}
+    await setup(hass, results=results)
+    await say(hass, "play sixty-five days of static in the den")
+    assert plays == [play("library://artist/5", "artist", "media_player.den_speaker")]
+
+
+@pytest.mark.parametrize(
+    ("sentence", "candidate", "uri"),
+    [
+        ("play one more time by daft punk in the den", item("track", "One More Time", "library://track/1", "Daft Punk"), "library://track/1"),
+        ("play seven nation army by the white stripes in the den", item("track", "7 Nation Army", "library://track/2", "The White Stripes"), "library://track/2"),
+        ("play track nineteen by paul hardcastle in the den", item("track", "19", "library://track/3", "Paul Hardcastle"), "library://track/3"),
+        ("play artist twenty one pilots in the den", item("artist", "twenty one pilots", "library://artist/4"), "library://artist/4"),
+        ("play artist twenty one pilots in the den", item("artist", "21 Pilots", "library://artist/4"), "library://artist/4"),
+        ("play artist blink one eighty two in the den", item("artist", "blink 182", "library://artist/7"), "library://artist/7"),
+    ],
+)
+async def test_numbers_match_in_words_or_digits(hass, sentence, candidate, uri):
+    # The service returns the candidate for any query, as Music Assistant does for a fuzzy match.
+    class Any(dict):
+        def get(self, key, default=None):
+            return [candidate]
+
+    await setup(hass, results=Any())
+    reply = await say(hass, sentence)
+    assert [p["media_id"] for p in plays] == [uri], reply
+
+
+async def test_a_title_without_numbers_makes_no_extra_search(hass):
+    await setup(hass, results=SEARCH_RESULTS)
+    await say(hass, "play Money by Pink Floyd in the den")
+    assert searches == ["Money"]
+
+
+async def test_the_digit_search_names_the_artist_in_digits(hass):
+    await setup(hass, results={})
+    await say(hass, "play track the first by sixty five days of static in the den")
+    assert [(c["name"], c["artist"]) for c in search_calls] == [
+        ("first", "sixty five days of static"),
+        ("first", "65 days of static"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("sentence", "candidates", "media_type", "uri"),
+    [
+        (
+            "play album dark side by pink floyd in the den",
+            [item("album", "Dark Side", "library://album/1", "Someone Else"), item("album", "Dark Side", "library://album/2", "Pink Floyd")],
+            "album",
+            "library://album/2",
+        ),
+        ("play playlist classic rock in the den", [item("playlist", "Classic Rock Playlist", "library://playlist/3")], "playlist", "library://playlist/3"),
+        ("play radio bbc radio 6 music in the den", [item("radio", "BBC Radio 6 Music", "library://radio/4")], "radio", "library://radio/4"),
+        ("play today by smashing pumpkins in the den", [item("track", "Today (Remastered)", "library://track/5", "Smashing Pumpkins")], "track", "library://track/5"),
+        ("play sidewinder sleeps tonite by r e m in the den", [item("track", "Sidewinder Sleeps Tonite - 2001 Remaster", "library://track/6", "R.E.M.")], "track", "library://track/6"),
+    ],
+)
+async def test_each_item_type_is_found_by_search_and_played_by_uri(hass, sentence, candidates, media_type, uri):
+    class Any(dict):
+        def get(self, key, default=None):
+            return candidates
+
+    await setup(hass, results=Any())
+    await say(hass, sentence)
+    assert plays == [play(uri, media_type, "media_player.den_speaker")]
+    assert {c["media_type"][0] for c in search_calls} == {media_type}
+
+
+@pytest.mark.parametrize(
+    ("sentence", "kind"),
+    [
+        ("play underworld in the den", "artist"),
+        ("play album dark side in the den", "album"),
+        ("play playlist classic rock in the den", "playlist"),
+        ("play radio bbc radio 6 music in the den", "radio"),
+        ("play track money in the den", "track"),
+    ],
+)
+async def test_no_match_names_the_item_type(hass, sentence, kind):
+    await setup(hass, results={})
+    reply = await say(hass, sentence)
+    assert reply.startswith(f"I cannot find the {kind} ") and reply.endswith(" in Music Assistant."), reply
+    assert plays == [] and shuffles == []
+
+
+async def test_a_prefix_needs_at_least_three_characters(hass):
+    await setup(hass, results={"to": [item("artist", "Tori Amos", "library://artist/8")]})
+    assert (await say(hass, "play to in the den")).startswith("I cannot find the artist to")
+    assert plays == []
+
+
+async def test_an_exact_name_beats_a_longer_name_that_starts_with_it(hass):
+    candidates = [item("artist", "Queens of the Stone Age", "library://artist/1"), item("artist", "Queen", "library://artist/2")]
+    await setup(hass, results={"queen": candidates})
+    await say(hass, "play queen in the den")
+    assert plays == [play("library://artist/2", "artist", "media_player.den_speaker")]
+
+
+async def test_a_search_that_failed_is_not_reported_as_no_match(hass):
+    await setup(hass, results="error")
+    assert await say(hass, "play underworld in the den") == "Music Assistant did not answer the search for underworld."
+    assert plays == []
+
+
+async def test_a_second_search_that_answers_means_no_match_rather_than_failure(hass):
+    await setup(hass, results={})
+    assert (await say(hass, "play the sidewinder sleeps tonight by R. E. M. in the den")).startswith("I cannot find the track")
+
+
+async def test_the_not_found_and_failed_replies_can_be_changed(hass):
+    await setup(
+        hass,
+        results={},
+        inputs={"response_no_match": "No {{ media.kind }} called {{ media.title }}", "response_search_failed": "Search broke"},
+    )
+    assert await say(hass, "play underworld in the den") == "No artist called underworld"
+
+
+async def test_a_queue_request_for_an_artist_queues_the_found_uri(hass):
+    results = {"underworld": [item("artist", "Underworld", "library://artist/9")]}
+    await setup(hass, playing={"den_speaker": "playing"}, results=results)
+    assert await say(hass, "queue underworld in the den") == "Queued Underworld on Den speaker."
+    assert plays == [play("library://artist/9", "artist", "media_player.den_speaker", enqueue="next")]
 
 
 async def test_commands_one_after_another_each_use_the_current_state(hass):

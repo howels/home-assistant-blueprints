@@ -19,14 +19,22 @@ blueprint:
     track. Playlist selects a playlist. Radio, radio station or station select a radio
     station. "By [the] [artist] <name>" after an album or track sets the artist.
     A request with no type word and a "by" is a track, so "play Money by Pink Floyd in
-    the study" plays the track. A track request searches Music Assistant for the
-    title and the spoken artist, up to 25 results, and keeps the result whose artist
-    matches the spoken artist. Music Assistant returns only five results by default,
-    and a short title such as "Today" has more than five matches by other artists.
-    If the title has more than two words, a second search uses its first two words. The chosen
-    track is played by its Music Assistant URI, so the search decides which version
-    plays. Without a Music Assistant integration in the behaviour options, the spoken
-    title is played by name. A request that starts with "shuffle" turns shuffle on.
+    the study" plays the track. With a Music Assistant integration in the behaviour
+    options, every play and queue request searches Music Assistant for the item type
+    (artist, album, track, playlist or radio station), up to 25 results, and plays the
+    chosen result by its Music Assistant URI. A request that names an artist passes that
+    artist to the search. Music Assistant returns only five results by default, and a
+    short title such as "Today" has more than five matches by other artists. If the title
+    has more than two words, a second search uses its first two words. Spoken number
+    words become digits, so "sixty five days of static" also searches for "65 days of
+    static", and "65daysofstatic" matches. A result is chosen by the first rule that
+    matches, comparing names without case, spaces, punctuation or a leading "the": the
+    name equals the spoken title; the name starts with the spoken title; the name
+    starts with the first two spoken words. A track or album result must also have the
+    spoken artist. When no result matches, the reply names the item type and what was
+    said, and nothing plays. When Music Assistant answers no search, the reply says so.
+    Without a Music Assistant integration, the spoken name goes to
+    Music Assistant unchanged, and a name it cannot find makes Assist reply "Done". A request that starts with "shuffle" turns shuffle on.
     Any other play request turns it off. Without a room, the output is the room whose
     area contains the Assist satellite, and otherwise the fallback player.
 
@@ -34,8 +42,8 @@ blueprint:
     Queue. "Queue Money by Pink Floyd in the study" and "enqueue Money by Pink Floyd
     in the study" take the same item and room as a play request. They call
     music_assistant.play_media with enqueue set to next, which is Play next in Music
-    Assistant. The item plays after the current track and the queue is kept. A track is
-    found by search and played by URI, as for a play request. Queue never changes
+    Assistant. The item plays after the current track and the queue is kept. The item is
+    found by search and queued by URI, as for a play request. Queue never changes
     shuffle. When the output player is not playing or paused, enqueue is set to play
     instead, so the item starts at once. The reply is the Queued reply.
 
@@ -241,8 +249,10 @@ blueprint:
         ma_config_entry:
           name: Music Assistant integration
           description: >-
-            Lets a track request search Music Assistant and play the matching track by
-            its URI. Leave empty to play the spoken title by name.
+            Lets a play or queue request search Music Assistant and play the matching item by
+            its URI. When nothing matches, the reply says so. Leave empty to play the spoken
+            name without a search. Music Assistant then fails silently when it has no match,
+            and Assist replies "Done".
           default: ""
           selector:
             config_entry:
@@ -345,10 +355,21 @@ blueprint:
           selector:
             text:
               multiline: false
-        response_no_track:
-          name: No matching track
-          description: Variables media.title and media.artist are available.
-          default: "I cannot find {{ media.title }}{% if media.artist %} by {{ media.artist }}{% endif %} in Music Assistant."
+        response_no_match:
+          name: No match in Music Assistant
+          description: >-
+            Music Assistant answered the search and no result matched. Variables media.kind,
+            media.title and media.artist are available.
+          default: "I cannot find the {{ media.kind }} {{ media.title }}{% if media.artist %} by {{ media.artist }}{% endif %} in Music Assistant."
+          selector:
+            text:
+              multiline: false
+        response_search_failed:
+          name: Music Assistant search failed
+          description: >-
+            Music Assistant did not answer any search. Variables media.kind, media.title and
+            media.artist are available.
+          default: "Music Assistant did not answer the search for {{ media.title }}."
           selector:
             text:
               multiline: false
@@ -425,45 +446,114 @@ actions:
           {% set ns.artist = (parts | join('.')) ~ '.' %}
         {% endif %}
         {{ {'kind': ns.kind or 'artist', 'title': ns.title, 'artist': ns.artist} }}
+  - alias: Convert spoken numbers to digits
+    variables:
+      spoken_digits: >-
+        {% macro digits(x) -%}
+          {%- set small = {'zero': 0, 'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10, 'eleven': 11, 'twelve': 12, 'thirteen': 13, 'fourteen': 14, 'fifteen': 15, 'sixteen': 16, 'seventeen': 17, 'eighteen': 18, 'nineteen': 19} -%}
+          {%- set tens = {'twenty': 20, 'thirty': 30, 'forty': 40, 'fifty': 50, 'sixty': 60, 'seventy': 70, 'eighty': 80, 'ninety': 90} -%}
+          {%- set t = (x | string | lower | regex_replace('[^a-z0-9]+', ' ') | trim).split() -%}
+          {%- set ns = namespace(out=[], skip=false) -%}
+          {%- for i in range(t | length) -%}
+            {%- if ns.skip -%}{%- set ns.skip = false -%}
+            {%- elif t[i] in tens and i + 1 < (t | length) and t[i + 1] in small and 0 < small[t[i + 1]] < 10 -%}
+              {%- set ns.out = ns.out + [(tens[t[i]] + small[t[i + 1]]) | string] -%}{%- set ns.skip = true -%}
+            {%- elif t[i] in tens -%}{%- set ns.out = ns.out + [tens[t[i]] | string] -%}
+            {%- elif t[i] in small -%}{%- set ns.out = ns.out + [small[t[i]] | string] -%}
+            {%- else -%}{%- set ns.out = ns.out + [t[i]] -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{- ns.out | join(' ') -}}
+        {%- endmacro -%}
+        {{ {'title': digits(media.title), 'artist': digits(media.artist)} }}
+      search_key: "{{ {'track': 'tracks', 'artist': 'artists', 'album': 'albums', 'playlist': 'playlists', 'radio': 'radio'}[media.kind] }}"
+      can_search: "{{ kind == 'play' and (ma_config_entry | length) > 0 and (media.title | length) > 0 }}"
+      numbers_spoken: >-
+        {{ spoken_digits.title != (media.title | lower | regex_replace('[^a-z0-9]+', ' ') | trim) or spoken_digits.artist != (media.artist | lower | regex_replace('[^a-z0-9]+', ' ') | trim) }}
   - alias: Search Music Assistant by the full title
     if:
       - condition: template
-        value_template: "{{ kind == 'play' and media.kind == 'track' and (ma_config_entry | length) > 0 and (media.title | length) > 0 }}"
+        value_template: "{{ can_search }}"
     then:
       - action: music_assistant.search
         continue_on_error: true
         data: >-
-          {{ dict({'config_entry_id': ma_config_entry, 'name': media.title, 'media_type': ['track'], 'artist': media.artist, 'limit': 25}.items() | selectattr('1')) }}
+          {{ dict({'config_entry_id': ma_config_entry, 'name': media.title, 'media_type': [media.kind], 'artist': media.artist, 'limit': 25}.items() | selectattr('1')) }}
         response_variable: search_full
+  - alias: Search Music Assistant with the numbers as digits
+    if:
+      - condition: template
+        value_template: "{{ can_search and numbers_spoken }}"
+    then:
+      - action: music_assistant.search
+        continue_on_error: true
+        data: >-
+          {{ dict({'config_entry_id': ma_config_entry, 'name': spoken_digits.title, 'media_type': [media.kind], 'artist': spoken_digits.artist, 'limit': 25}.items() | selectattr('1')) }}
+        response_variable: search_digits
   - alias: Search Music Assistant by the first two words
     if:
       - condition: template
-        value_template: "{{ kind == 'play' and media.kind == 'track' and (ma_config_entry | length) > 0 and (media.title.split() | length) > 2 }}"
+        value_template: "{{ can_search and (media.title.split() | length) > 2 }}"
     then:
       - action: music_assistant.search
         continue_on_error: true
         data: >-
-          {{ dict({'config_entry_id': ma_config_entry, 'name': media.title.split()[:2] | join(' '), 'media_type': ['track'], 'artist': media.artist, 'limit': 25}.items() | selectattr('1')) }}
+          {{ dict({'config_entry_id': ma_config_entry, 'name': media.title.split()[:2] | join(' '), 'media_type': [media.kind], 'artist': media.artist, 'limit': 25}.items() | selectattr('1')) }}
         response_variable: search_short
+  - alias: Search Music Assistant by the first two words as digits
+    if:
+      - condition: template
+        value_template: "{{ can_search and numbers_spoken and (spoken_digits.title.split() | length) > 2 }}"
+    then:
+      - action: music_assistant.search
+        continue_on_error: true
+        data: >-
+          {{ dict({'config_entry_id': ma_config_entry, 'name': spoken_digits.title.split()[:2] | join(' '), 'media_type': [media.kind], 'artist': spoken_digits.artist, 'limit': 25}.items() | selectattr('1')) }}
+        response_variable: search_short_digits
   - alias: Collect the search results
     variables:
+      searches_answered: >-
+        {{ [search_full is defined, search_digits is defined, search_short is defined, search_short_digits is defined] | select | list | length }}
       candidates: >-
-        {{ ((search_full.tracks | default([], true)) if search_full is defined else []) + ((search_short.tracks | default([], true)) if search_short is defined else []) }}
-  - alias: Pick the matching track
+        {% set ns = namespace(c=[]) %}
+        {% if search_full is defined %}{% set ns.c = ns.c + (search_full[search_key] | default([], true)) %}{% endif %}
+        {% if search_digits is defined %}{% set ns.c = ns.c + (search_digits[search_key] | default([], true)) %}{% endif %}
+        {% if search_short is defined %}{% set ns.c = ns.c + (search_short[search_key] | default([], true)) %}{% endif %}
+        {% if search_short_digits is defined %}{% set ns.c = ns.c + (search_short_digits[search_key] | default([], true)) %}{% endif %}
+        {{ ns.c }}
+  - alias: Pick the matching item
     variables:
-      track: >-
-        {% macro norm(x) -%}{{ x | string | lower | regex_replace('[^a-z0-9]+', ' ') | regex_replace('^the ', '') | trim }}{%- endmacro -%}
+      pick: >-
+        {% macro digits(x) -%}
+          {%- set small = {'zero': 0, 'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10, 'eleven': 11, 'twelve': 12, 'thirteen': 13, 'fourteen': 14, 'fifteen': 15, 'sixteen': 16, 'seventeen': 17, 'eighteen': 18, 'nineteen': 19} -%}
+          {%- set tens = {'twenty': 20, 'thirty': 30, 'forty': 40, 'fifty': 50, 'sixty': 60, 'seventy': 70, 'eighty': 80, 'ninety': 90} -%}
+          {%- set t = (x | string | lower | regex_replace('[^a-z0-9]+', ' ') | trim).split() -%}
+          {%- set ns = namespace(out=[], skip=false) -%}
+          {%- for i in range(t | length) -%}
+            {%- if ns.skip -%}{%- set ns.skip = false -%}
+            {%- elif t[i] in tens and i + 1 < (t | length) and t[i + 1] in small and 0 < small[t[i + 1]] < 10 -%}
+              {%- set ns.out = ns.out + [(tens[t[i]] + small[t[i + 1]]) | string] -%}{%- set ns.skip = true -%}
+            {%- elif t[i] in tens -%}{%- set ns.out = ns.out + [tens[t[i]] | string] -%}
+            {%- elif t[i] in small -%}{%- set ns.out = ns.out + [small[t[i]] | string] -%}
+            {%- else -%}{%- set ns.out = ns.out + [t[i]] -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {{- ns.out | join(' ') -}}
+        {%- endmacro -%}
+        {% macro sq(x) -%}{{ digits(x) | regex_replace('^the ', '') | replace(' ', '') }}{%- endmacro -%}
         {% set ns = namespace(hit={}) %}
-        {% set words = norm(media.title).split() %}
-        {% set want_artist = norm(media.artist) if media.artist else '' %}
-        {% for attempt in [1, 2] if not ns.hit %}
+        {% set want_title = sq(media.title) %}
+        {% set want_artist = sq(media.artist) %}
+        {% set tw = (digits(media.title) | regex_replace('^the ', '')).split() %}
+        {% set want_first = (tw[:2] | join('')) if (tw | length) > 2 else '' %}
+        {% for attempt in [1, 2, 3] if not ns.hit %}
           {% for t in candidates if not ns.hit %}
             {% set ok = namespace(artist=(not want_artist)) %}
             {% for a in (t.artists | default([], true)) %}
-              {% if norm(a.name) == want_artist %}{% set ok.artist = true %}{% endif %}
+              {% if sq(a.name) == want_artist %}{% set ok.artist = true %}{% endif %}
             {% endfor %}
-            {% set tn = norm(t.name).split() %}
-            {% set title_ok = (attempt == 1 and tn == words) or (attempt == 2 and (words | length) > 2 and tn[:2] == words[:2]) %}
+            {% set tn = sq(t.name) %}
+            {% set title_ok = (attempt == 1 and tn == want_title) or (attempt == 2 and (want_title | length) > 2 and tn.startswith(want_title)) or (attempt == 3 and want_first != '' and tn.startswith(want_first)) %}
             {% if ok.artist and title_ok and t.uri %}
               {% set ns.hit = {'uri': t.uri, 'name': t.name} %}
             {% endif %}
@@ -537,11 +627,11 @@ actions:
       destination_name: "{{ (state_attr(destination, 'friendly_name') or destination) if destination else '' }}"
       destination_state: "{{ states(destination) if destination else '' }}"
       destination_type: "{{ state_attr(destination, 'mass_player_type') if destination else '' }}"
-      media_title: "{{ track.get('name') if track.get('uri') else media.title }}"
+      media_title: "{{ pick.get('name') if pick.get('uri') else media.title }}"
       play_data:
-        media_id: "{{ track.get('uri') if track.get('uri') else media.title }}"
+        media_id: "{{ pick.get('uri') if pick.get('uri') else media.title }}"
         media_type: "{{ media.kind }}"
-        artist: "{{ '' if track.get('uri') else media.artist }}"
+        artist: "{{ '' if pick.get('uri') else media.artist }}"
         enqueue: "{{ ('next' if destination_state in ['playing', 'buffering', 'paused'] else 'play') if enqueue else '' }}"
   - alias: Find the playing players
     variables:
@@ -601,7 +691,7 @@ actions:
           {% if not media.title or (media.title | lower).startswith(('in ', 'on ')) %}no_item
           {% elif target_text and not destination %}unknown_target
           {% elif not destination %}no_room
-          {% elif media.kind == 'track' and (ma_config_entry | length) > 0 and not track.get('uri') %}no_track
+          {% elif can_search and not pick.get('uri') %}{{ 'no_match' if searches_answered > 0 else 'search_failed' }}
           {% elif destination_state in ['unavailable', 'unknown'] %}target_unavailable
           {% elif destination_type in non_audio_types %}cannot_play
           {% else %}ok{% endif %}
@@ -705,6 +795,9 @@ actions:
       - conditions: "{{ status == 'no_room' }}"
         sequence:
           - set_conversation_response: !input response_no_room
-      - conditions: "{{ status == 'no_track' }}"
+      - conditions: "{{ status == 'no_match' }}"
         sequence:
-          - set_conversation_response: !input response_no_track
+          - set_conversation_response: !input response_no_match
+      - conditions: "{{ status == 'search_failed' }}"
+        sequence:
+          - set_conversation_response: !input response_search_failed
