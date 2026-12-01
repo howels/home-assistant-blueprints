@@ -19,7 +19,12 @@ blueprint:
     track. Playlist selects a playlist. Radio, radio station or station select a radio
     station. "By [the] [artist] <name>" after an album or track sets the artist.
     A request with no type word and a "by" is a track, so "play Money by Pink Floyd in
-    the study" plays the track. A request that starts with "shuffle" turns shuffle on.
+    the study" plays the track. A track request searches Music Assistant for the
+    title and keeps the result whose artist matches the spoken artist. If the title
+    has more than two words, a second search uses its first two words. The chosen
+    track is played by its Music Assistant URI, so the search decides which version
+    plays. Without a Music Assistant integration in the behaviour options, the spoken
+    title is played by name. A request that starts with "shuffle" turns shuffle on.
     Any other play request turns it off. Without a room, the output is the room whose
     area contains the Assist satellite, and otherwise the fallback player.
 
@@ -212,6 +217,15 @@ blueprint:
           default: false
           selector:
             boolean:
+        ma_config_entry:
+          name: Music Assistant integration
+          description: >-
+            Lets a track request search Music Assistant and play the matching track by
+            its URI. Leave empty to play the spoken title by name.
+          default: ""
+          selector:
+            config_entry:
+              integration: music_assistant
     responses_section:
       name: Replies
       icon: mdi:comment-text
@@ -303,6 +317,13 @@ blueprint:
           selector:
             text:
               multiline: false
+        response_no_track:
+          name: No matching track
+          description: Variables media.title and media.artist are available.
+          default: "I cannot find {{ media.title }}{% if media.artist %} by {{ media.artist }}{% endif %} in Music Assistant."
+          selector:
+            text:
+              multiline: false
 mode: queued
 max: 3
 triggers:
@@ -324,6 +345,7 @@ actions:
       rooms: !input rooms
       include_paused: !input include_paused
       fallback_player: !input fallback_player
+      ma_config_entry: !input ma_config_entry
       kind: "{{ trigger.id }}"
       source_text: >-
         {% set t = trigger.slots.room if kind in ['disco', 'pause'] else (trigger.slots.source_room if kind == 'transfer' else '') %}
@@ -363,7 +385,65 @@ actions:
           {% set ns.artist = ns.title | regex_replace('^.*? by (the )?((artist|band|group) )?', '', ignorecase=true) | trim %}
           {% set ns.title = ns.title | regex_replace(' by .*$', '', ignorecase=true) | trim %}
         {% endif %}
+        {% if ns.kind == 'track' %}
+          {% set ns.title = ns.title | regex_replace('^the( |$)', '', ignorecase=true) | trim %}
+        {% endif %}
+        {% set parts = ns.artist.replace('.', ' ').split() %}
+        {% if parts | length > 1 and (parts | select('match', '^[a-zA-Z]$') | list | length) == (parts | length) %}
+          {% set ns.artist = (parts | join('.')) ~ '.' %}
+        {% endif %}
         {{ {'kind': ns.kind or 'artist', 'title': ns.title, 'artist': ns.artist} }}
+  - alias: Search Music Assistant by the full title
+    if:
+      - condition: template
+        value_template: "{{ kind == 'play' and media.kind == 'track' and (ma_config_entry | length) > 0 and (media.title | length) > 0 }}"
+    then:
+      - action: music_assistant.search
+        continue_on_error: true
+        data:
+          config_entry_id: "{{ ma_config_entry }}"
+          name: "{{ media.title }}"
+          media_type:
+            - track
+        response_variable: search_full
+  - alias: Search Music Assistant by the first two words
+    if:
+      - condition: template
+        value_template: "{{ kind == 'play' and media.kind == 'track' and (ma_config_entry | length) > 0 and (media.title.split() | length) > 2 }}"
+    then:
+      - action: music_assistant.search
+        continue_on_error: true
+        data:
+          config_entry_id: "{{ ma_config_entry }}"
+          name: "{{ media.title.split()[:2] | join(' ') }}"
+          media_type:
+            - track
+        response_variable: search_short
+  - alias: Collect the search results
+    variables:
+      candidates: >-
+        {{ ((search_full.tracks | default([], true)) if search_full is defined else []) + ((search_short.tracks | default([], true)) if search_short is defined else []) }}
+  - alias: Pick the matching track
+    variables:
+      track: >-
+        {% macro norm(x) -%}{{ x | string | lower | regex_replace('[^a-z0-9]+', ' ') | regex_replace('^the ', '') | trim }}{%- endmacro -%}
+        {% set ns = namespace(hit={}) %}
+        {% set words = norm(media.title).split() %}
+        {% set want_artist = norm(media.artist) if media.artist else '' %}
+        {% for attempt in [1, 2] if not ns.hit %}
+          {% for t in candidates if not ns.hit %}
+            {% set ok = namespace(artist=(not want_artist)) %}
+            {% for a in (t.artists | default([], true)) %}
+              {% if norm(a.name) == want_artist %}{% set ok.artist = true %}{% endif %}
+            {% endfor %}
+            {% set tn = norm(t.name).split() %}
+            {% set title_ok = (attempt == 1 and tn == words) or (attempt == 2 and (words | length) > 2 and tn[:2] == words[:2]) %}
+            {% if ok.artist and title_ok and t.uri %}
+              {% set ns.hit = {'uri': t.uri, 'name': t.name} %}
+            {% endif %}
+          {% endfor %}
+        {% endfor %}
+        {{ ns.hit }}
   - alias: Find the rooms
     variables:
       source_room: >-
@@ -431,11 +511,11 @@ actions:
       destination_name: "{{ (state_attr(destination, 'friendly_name') or destination) if destination else '' }}"
       destination_state: "{{ states(destination) if destination else '' }}"
       destination_type: "{{ state_attr(destination, 'mass_player_type') if destination else '' }}"
-      media_title: "{{ media.title }}"
+      media_title: "{{ track.get('name') if track.get('uri') else media.title }}"
       play_data:
-        media_id: "{{ media.title }}"
+        media_id: "{{ track.get('uri') if track.get('uri') else media.title }}"
         media_type: "{{ media.kind }}"
-        artist: "{{ media.artist }}"
+        artist: "{{ '' if track.get('uri') else media.artist }}"
   - alias: Find the playing players
     variables:
       source_pool: >-
@@ -494,6 +574,7 @@ actions:
           {% if not media.title or (media.title | lower).startswith(('in ', 'on ')) %}no_item
           {% elif target_text and not destination %}unknown_target
           {% elif not destination %}no_room
+          {% elif media.kind == 'track' and (ma_config_entry | length) > 0 and not track.get('uri') %}no_track
           {% elif destination_state in ['unavailable', 'unknown'] %}target_unavailable
           {% elif destination_type in non_audio_types %}cannot_play
           {% else %}ok{% endif %}
@@ -588,3 +669,6 @@ actions:
       - conditions: "{{ status == 'no_room' }}"
         sequence:
           - set_conversation_response: !input response_no_room
+      - conditions: "{{ status == 'no_track' }}"
+        sequence:
+          - set_conversation_response: !input response_no_track

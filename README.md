@@ -43,7 +43,7 @@ Home Assistant blueprints by howels.
 ## Install Music Assistant play, pause, move and disco
 
 1. In Home Assistant, open Settings > Automations & scenes > Blueprints > Import blueprint. Enter `https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/music_assistant_room_transfer.yaml`.
-2. Create one automation from the blueprint. Add one entry to Rooms for each room: spoken names separated by commas, and the default player for that room. Set Fallback player for play requests that name no room.
+2. Create one automation from the blueprint. Add one entry to Rooms for each room: spoken names separated by commas, and the default player for that room. Set Fallback player for play requests that name no room. Set Music Assistant integration to the Music Assistant config entry. A track request then searches Music Assistant first and plays the matching track by its URI. Leave it empty to play the spoken title by name.
 3. Remove any other Music Assistant voice automation that matches "play artist ...". Two automations matching the same request both run.
 4. Use the pipeline setting Prefer handling commands locally, or select the Home Assistant conversation agent. Automation conversation triggers run only in the built-in agent.
 5. Say "play underworld in the study", "pause the music in the study", "play Money by Pink Floyd in the kitchen", "move the kitchen music to the bathroom", "transfer the music to the bathroom" or "disco in the kitchen". The blueprint description lists the sentences, the item types, and the rules for choosing the source, the output player and the LedFX group.

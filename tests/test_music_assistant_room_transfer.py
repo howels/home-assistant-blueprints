@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 from homeassistant.components import conversation
-from homeassistant.core import Context
+from homeassistant.core import Context, HomeAssistantError, SupportsResponse
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -97,6 +97,7 @@ calls = []
 plays = []
 shuffles = []
 pauses = []
+searches = []
 
 
 def ents(value):
@@ -126,12 +127,13 @@ def set_player(hass, object_id, state, queue="default", kind=None):
     )
 
 
-async def setup(hass, playing=None, rooms=None, inputs=None, drop=(), no_device=(), foreign=None, delay=0):
+async def setup(hass, playing=None, rooms=None, inputs=None, drop=(), no_device=(), foreign=None, delay=0, results=None):
     """Create players and the automation. Returns the satellite device IDs."""
     calls.clear()
     plays.clear()
     shuffles.clear()
     pauses.clear()
+    searches.clear()
     dest = Path(hass.config.path("blueprints/automation/howels"))
     dest.mkdir(parents=True, exist_ok=True)
     shutil.copy(BP, dest)
@@ -222,10 +224,22 @@ async def setup(hass, playing=None, rooms=None, inputs=None, drop=(), no_device=
     hass.services.async_register("music_assistant", "play_media", play_media)
     hass.services.async_register("media_player", "shuffle_set", shuffle_set)
 
+    async def music_search(call):
+        name = call.data["name"]
+        searches.append(name)
+        if results == "error":
+            raise HomeAssistantError("Music Assistant is not reachable")
+        return {"artists": [], "albums": [], "playlists": [], "radio": [], "tracks": results.get(name.lower(), [])}
+
+    if results is not None:
+        hass.services.async_register("music_assistant", "search", music_search, supports_response=SupportsResponse.ONLY)
+
     blueprint_inputs = {
         "rooms": ROOMS if rooms is None else rooms,
         "fallback_player": "media_player.garage_speaker",
     }
+    if results is not None:
+        blueprint_inputs["ma_config_entry"] = ma_entry.entry_id
     blueprint_inputs.update(inputs or {})
     assert await async_setup_component(hass, "homeassistant", {})
     assert await async_setup_component(hass, "conversation", {})
@@ -1651,6 +1665,158 @@ async def test_custom_pause_reply_and_sentence(hass):
     )
     assert await say(hass, "hush the den") == "Quiet in the den."
     assert pauses == [{"entity_id": ["media_player.den_speaker"]}]
+
+
+# --- the request as spoken, with a dotted artist ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "play the sidewinder sleeps tonight by R. E. M. in the study",
+        "play the sidewinder sleeps tonight by R.E.M. in the study",
+        "play the sidewinder sleeps tonight by R E M in the study",
+        "play track the sidewinder sleeps tonight by R. E. M. in the study",
+    ],
+)
+async def test_dotted_initials_artist_and_leading_the_are_normalised(hass, sentence):
+    await setup(hass, rooms=[{"names": "study", "default_player": "media_player.den_speaker"}])
+    assert await say(hass, sentence) == "Playing sidewinder sleeps tonight on Den speaker."
+    assert plays == [play("sidewinder sleeps tonight", "track", "media_player.den_speaker", artist="R.E.M.")]
+    assert shuffles == [{"entity_id": ["media_player.den_speaker"], "shuffle": False}]
+
+
+async def test_the_title_keeps_the_casing_that_was_spoken(hass):
+    await setup(hass, rooms=[{"names": "study", "default_player": "media_player.den_speaker"}])
+    assert await say(hass, "Play The Sidewinder Sleeps Tonight by R. E. M. in the study.") == (
+        "Playing Sidewinder Sleeps Tonight on Den speaker."
+    )
+    assert plays == [play("Sidewinder Sleeps Tonight", "track", "media_player.den_speaker", artist="R.E.M.")]
+
+
+async def test_the_article_is_kept_for_an_artist_request(hass):
+    await setup(hass)
+    await say(hass, "play the beatles in the den")
+    assert plays == [play("the beatles", "artist", "media_player.den_speaker")]
+
+
+async def test_a_word_that_is_not_an_initial_stops_the_join(hass):
+    await setup(hass)
+    await say(hass, "play Money by Pink A in the den")
+    assert plays == [play("Money", "track", "media_player.den_speaker", artist="Pink A")]
+
+
+# --- track search, then play by URI -----------------------------------------------------------
+
+
+def track(name, uri, *artists):
+    return {"media_type": "track", "name": name, "uri": uri, "artists": [{"name": a} for a in artists]}
+
+
+SIDEWINDER = [
+    track("Sidewinder Sleeps Tonite", "library://track/101", "R.E.M."),
+    track("Chemical Marriage", "library://track/102", "Mr. Bungle"),
+    track("The Sidewinder Sleeps Tonite", "library://track/103", "R.E.M."),
+]
+SEARCH_RESULTS = {
+    "sidewinder sleeps tonight": [track("Chemical Marriage", "library://track/102", "Mr. Bungle")],
+    "sidewinder sleeps": SIDEWINDER,
+    "money": [track("Money", "library://track/201", "Pink Floyd"), track("Money", "library://track/202", "Other Band")],
+    "sleep tonight": [track("Sleep Tonight", "library://track/301", "Garbage")],
+}
+
+
+async def test_track_is_found_by_the_short_search_and_played_by_uri(hass):
+    rooms = [{"names": "study", "default_player": "media_player.den_speaker"}]
+    await setup(hass, rooms=rooms, results=SEARCH_RESULTS)
+    reply = await say(hass, "play the sidewinder sleeps tonight by R. E. M. in the study")
+    assert reply == "Playing Sidewinder Sleeps Tonite on Den speaker."
+    assert searches == ["sidewinder sleeps tonight", "sidewinder sleeps"]
+    assert plays == [
+        {"entity_id": ["media_player.den_speaker"], "media_id": "library://track/101", "media_type": "track", "extra": []}
+    ]
+    assert shuffles == [{"entity_id": ["media_player.den_speaker"], "shuffle": False}]
+
+
+async def test_a_full_title_match_needs_no_second_search(hass):
+    await setup(hass, results=SEARCH_RESULTS)
+    assert await say(hass, "play Money by Pink Floyd in the den") == "Playing Money on Den speaker."
+    assert searches == ["Money"]
+    assert plays == [{"entity_id": ["media_player.den_speaker"], "media_id": "library://track/201", "media_type": "track", "extra": []}]
+
+
+async def test_a_title_of_two_words_is_searched_once(hass):
+    await setup(hass, results=SEARCH_RESULTS)
+    await say(hass, "play sleep tonight by Garbage in the den")
+    assert searches == ["sleep tonight"]
+    assert plays[0]["media_id"] == "library://track/301"
+
+
+async def test_the_artist_must_match_the_spoken_artist(hass):
+    await setup(hass, results={"money": [track("Money", "library://track/202", "Other Band")]})
+    assert await say(hass, "play Money by Pink Floyd in the den") == "I cannot find Money by Pink Floyd in Music Assistant."
+    assert plays == []
+    assert shuffles == []
+
+
+async def test_no_matching_track_is_answered_and_nothing_plays(hass):
+    rooms = [{"names": "study", "default_player": "media_player.den_speaker"}]
+    await setup(hass, rooms=rooms, results={})
+    reply = await say(hass, "play the sidewinder sleeps tonight by R. E. M. in the study")
+    assert reply == "I cannot find sidewinder sleeps tonight by R.E.M. in Music Assistant."
+    assert plays == []
+    assert searches == ["sidewinder sleeps tonight", "sidewinder sleeps"]
+
+
+async def test_a_failed_search_is_answered_and_nothing_plays(hass):
+    await setup(hass, results="error")
+    assert await say(hass, "play Money by Pink Floyd in the den") == "I cannot find Money by Pink Floyd in Music Assistant."
+    assert plays == []
+
+
+async def test_a_leading_the_on_the_title_is_ignored_when_matching(hass):
+    await setup(hass, results={"money": [track("The Money", "library://track/301", "Pink Floyd")]})
+    await say(hass, "play Money by Pink Floyd in the den")
+    assert plays[0]["media_id"] == "library://track/301"
+
+
+async def test_dotted_and_spaced_initials_match_the_same_artist(hass):
+    await setup(hass, results={"sidewinder sleeps tonite": [track("Sidewinder Sleeps Tonite", "library://track/101", "R.E.M.")]})
+    await say(hass, "play sidewinder sleeps tonite by R E M in the den")
+    assert searches[0] == "sidewinder sleeps tonite"
+    assert plays[0]["media_id"] == "library://track/101"
+
+
+async def test_without_a_music_assistant_integration_the_title_is_played_by_name(hass):
+    await setup(hass)
+    await say(hass, "play Money by Pink Floyd in the den")
+    assert searches == []
+    assert plays == [play("Money", "track", "media_player.den_speaker", artist="Pink Floyd")]
+
+
+async def test_a_candidate_without_a_uri_is_skipped(hass):
+    results = {"money": [{"media_type": "track", "name": "Money", "artists": [{"name": "Pink Floyd"}]},
+                         track("Money", "library://track/501", "Pink Floyd")]}
+    await setup(hass, results=results)
+    await say(hass, "play Money by Pink Floyd in the den")
+    assert plays[0]["media_id"] == "library://track/501"
+
+
+async def test_an_exact_title_beats_an_earlier_partial_match(hass):
+    results = {"sidewinder sleeps tonite": [
+        track("Sidewinder Sleeps Tonite Live", "library://track/401", "R.E.M."),
+        track("Sidewinder Sleeps Tonite", "library://track/402", "R.E.M."),
+    ]}
+    await setup(hass, results=results)
+    await say(hass, "play sidewinder sleeps tonite by R.E.M. in the den")
+    assert plays[0]["media_id"] == "library://track/402"
+
+
+async def test_artists_are_not_searched_first(hass):
+    await setup(hass, results=SEARCH_RESULTS)
+    await say(hass, "play underworld in the den")
+    assert searches == []
+    assert plays == [play("underworld", "artist", "media_player.den_speaker")]
 
 
 # --- running several commands ----------------------------------------------------------------
