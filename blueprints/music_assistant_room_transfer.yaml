@@ -6,9 +6,9 @@ blueprint:
   homeassistant:
     min_version: 2025.1.0
   description: >-
-    Plays music in a room, pauses it, moves the music from one room to another, and
-    starts a LedFX "disco" group for a room, all by voice. The blueprint registers
-    four sets of Assist sentences. The Home Assistant conversation agent matches them before
+    Plays music in a room, queues it, pauses it, moves the music from one room to another,
+    and starts a LedFX "disco" group for a room, all by voice. The blueprint registers
+    five sets of Assist sentences. The Home Assistant conversation agent matches them before
     any built-in intent, so no language model is involved.
 
 
@@ -20,13 +20,24 @@ blueprint:
     station. "By [the] [artist] <name>" after an album or track sets the artist.
     A request with no type word and a "by" is a track, so "play Money by Pink Floyd in
     the study" plays the track. A track request searches Music Assistant for the
-    title and keeps the result whose artist matches the spoken artist. If the title
-    has more than two words, a second search uses its first two words. The chosen
+    title and the spoken artist, up to 25 results, and keeps the result whose artist
+    matches the spoken artist. Music Assistant returns only five results by default,
+    and a short title such as "Today" has more than five matches by other artists.
+    If the title has more than two words, a second search uses its first two words. The chosen
     track is played by its Music Assistant URI, so the search decides which version
     plays. Without a Music Assistant integration in the behaviour options, the spoken
     title is played by name. A request that starts with "shuffle" turns shuffle on.
     Any other play request turns it off. Without a room, the output is the room whose
     area contains the Assist satellite, and otherwise the fallback player.
+
+
+    Queue. "Queue Money by Pink Floyd in the study" and "enqueue Money by Pink Floyd
+    in the study" take the same item and room as a play request. They call
+    music_assistant.play_media with enqueue set to next, which is Play next in Music
+    Assistant. The item plays after the current track and the queue is kept. A track is
+    found by search and played by URI, as for a play request. Queue never changes
+    shuffle. When the output player is not playing or paused, enqueue is set to play
+    instead, so the item starts at once. The reply is the Queued reply.
 
 
     Pause. "Pause the music in the study" and "stop the music in the study" both call
@@ -200,6 +211,16 @@ blueprint:
           selector:
             text:
               multiple: true
+        queue_sentences:
+          name: Queue sentences
+          description: >-
+            Use {media_query} for the item and {room} for the room name. The item
+            plays after the current track and the queue is kept.
+          default:
+            - (queue|enqueue) {media_query} [(in|on) [the ]{room}]
+          selector:
+            text:
+              multiple: true
     behaviour_section:
       name: Behaviour
       icon: mdi:cog
@@ -305,6 +326,13 @@ blueprint:
           selector:
             text:
               multiline: false
+        response_queued:
+          name: Queued
+          description: Variables media_title and destination_name are available.
+          default: "Queued {{ media_title }} on {{ destination_name }}."
+          selector:
+            text:
+              multiline: false
         response_no_item:
           name: No item named
           default: "I did not catch what to play."
@@ -339,6 +367,9 @@ triggers:
   - trigger: conversation
     command: !input play_sentences
     id: play
+  - trigger: conversation
+    command: !input queue_sentences
+    id: queue
 actions:
   - alias: Read the request
     variables:
@@ -346,7 +377,8 @@ actions:
       include_paused: !input include_paused
       fallback_player: !input fallback_player
       ma_config_entry: !input ma_config_entry
-      kind: "{{ trigger.id }}"
+      enqueue: "{{ trigger.id == 'queue' }}"
+      kind: "{{ 'play' if trigger.id == 'queue' else trigger.id }}"
       source_text: >-
         {% set t = trigger.slots.room if kind in ['disco', 'pause'] else (trigger.slots.source_room if kind == 'transfer' else '') %}
         {{ t | default('', true) | string | lower | trim | regex_replace('^the( |$)', '') }}
@@ -400,11 +432,8 @@ actions:
     then:
       - action: music_assistant.search
         continue_on_error: true
-        data:
-          config_entry_id: "{{ ma_config_entry }}"
-          name: "{{ media.title }}"
-          media_type:
-            - track
+        data: >-
+          {{ dict({'config_entry_id': ma_config_entry, 'name': media.title, 'media_type': ['track'], 'artist': media.artist, 'limit': 25}.items() | selectattr('1')) }}
         response_variable: search_full
   - alias: Search Music Assistant by the first two words
     if:
@@ -413,11 +442,8 @@ actions:
     then:
       - action: music_assistant.search
         continue_on_error: true
-        data:
-          config_entry_id: "{{ ma_config_entry }}"
-          name: "{{ media.title.split()[:2] | join(' ') }}"
-          media_type:
-            - track
+        data: >-
+          {{ dict({'config_entry_id': ma_config_entry, 'name': media.title.split()[:2] | join(' '), 'media_type': ['track'], 'artist': media.artist, 'limit': 25}.items() | selectattr('1')) }}
         response_variable: search_short
   - alias: Collect the search results
     variables:
@@ -516,6 +542,7 @@ actions:
         media_id: "{{ track.get('uri') if track.get('uri') else media.title }}"
         media_type: "{{ media.kind }}"
         artist: "{{ '' if track.get('uri') else media.artist }}"
+        enqueue: "{{ ('next' if destination_state in ['playing', 'buffering', 'paused'] else 'play') if enqueue else '' }}"
   - alias: Find the playing players
     variables:
       source_pool: >-
@@ -612,12 +639,21 @@ actions:
                       entity_id: "{{ destination }}"
                     data: "{{ dict(play_data.items() | selectattr('1')) }}"
                   - alias: Set shuffle on the output player
-                    action: media_player.shuffle_set
-                    target:
-                      entity_id: "{{ destination }}"
-                    data:
-                      shuffle: "{{ shuffle }}"
-                  - set_conversation_response: !input response_played
+                    if:
+                      - condition: template
+                        value_template: "{{ not enqueue }}"
+                    then:
+                      - action: media_player.shuffle_set
+                        target:
+                          entity_id: "{{ destination }}"
+                        data:
+                          shuffle: "{{ shuffle }}"
+                  - choose:
+                      - conditions: "{{ enqueue }}"
+                        sequence:
+                          - set_conversation_response: !input response_queued
+                    default:
+                      - set_conversation_response: !input response_played
               - conditions: "{{ kind == 'pause' }}"
                 sequence:
                   - alias: Pause the playing player

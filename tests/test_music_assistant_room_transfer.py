@@ -98,6 +98,7 @@ plays = []
 shuffles = []
 pauses = []
 searches = []
+search_calls = []
 
 
 def ents(value):
@@ -134,6 +135,7 @@ async def setup(hass, playing=None, rooms=None, inputs=None, drop=(), no_device=
     shuffles.clear()
     pauses.clear()
     searches.clear()
+    search_calls.clear()
     dest = Path(hass.config.path("blueprints/automation/howels"))
     dest.mkdir(parents=True, exist_ok=True)
     shutil.copy(BP, dest)
@@ -210,7 +212,9 @@ async def setup(hass, playing=None, rooms=None, inputs=None, drop=(), no_device=
         }
         if "artist" in call.data:
             record["artist"] = call.data["artist"]
-        record["extra"] = sorted(set(call.data) - {"entity_id", "media_id", "media_type", "artist"})
+        if "enqueue" in call.data:
+            record["enqueue"] = call.data["enqueue"]
+        record["extra"] = sorted(set(call.data) - {"entity_id", "media_id", "media_type", "artist", "enqueue"})
         plays.append(record)
 
     async def shuffle_set(call):
@@ -227,9 +231,13 @@ async def setup(hass, playing=None, rooms=None, inputs=None, drop=(), no_device=
     async def music_search(call):
         name = call.data["name"]
         searches.append(name)
+        search_calls.append(dict(call.data))
         if results == "error":
             raise HomeAssistantError("Music Assistant is not reachable")
-        return {"artists": [], "albums": [], "playlists": [], "radio": [], "tracks": results.get(name.lower(), [])}
+        # Music Assistant ranks by "artist - title" when the call names an artist. A result keyed by
+        # (title, artist) is returned only for such a call.
+        found = results.get((name.lower(), (call.data.get("artist") or "").lower()), results.get(name.lower(), []))
+        return {"artists": [], "albums": [], "playlists": [], "radio": [], "tracks": found}
 
     if results is not None:
         hass.services.async_register("music_assistant", "search", music_search, supports_response=SupportsResponse.ONLY)
@@ -1063,10 +1071,12 @@ async def test_the_article_is_not_read_as_a_source_room(hass):
 # --- play -------------------------------------------------------------------------------------
 
 
-def play(media_id, media_type, player, artist=None):
+def play(media_id, media_type, player, artist=None, enqueue=None):
     call = {"entity_id": [player], "media_id": media_id, "media_type": media_type, "extra": []}
     if artist is not None:
         call["artist"] = artist
+    if enqueue is not None:
+        call["enqueue"] = enqueue
     return call
 
 
@@ -1822,6 +1832,200 @@ async def test_artists_are_not_searched_first(hass):
 # --- running several commands ----------------------------------------------------------------
 
 
+# --- queue ("play next") ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "queue Money by Pink Floyd in the den",
+        "enqueue Money by Pink Floyd in the den",
+        "Queue Money by Pink Floyd on the den.",
+        "queue Money by Pink Floyd in den",
+    ],
+)
+async def test_queue_sentences_play_the_item_next(hass, sentence):
+    await setup(hass, playing={"den_speaker": "playing"})
+    reply = await say(hass, sentence)
+    assert reply.startswith("Queued ") and reply.endswith(" on Den speaker.")
+    assert plays == [play(plays[0]["media_id"], "track", "media_player.den_speaker", artist="Pink Floyd", enqueue="next")]
+    assert calls == []
+
+
+async def test_queue_is_recognised_in_any_case(hass):
+    await setup(hass, playing={"den_speaker": "playing"})
+    assert await say(hass, "ENQUEUE MONEY BY PINK FLOYD IN THE DEN") == "Queued MONEY on Den speaker."
+    assert plays == [play("MONEY", "track", "media_player.den_speaker", artist="PINK FLOYD", enqueue="next")]
+
+
+async def test_queue_keeps_the_queue_and_leaves_shuffle_alone(hass):
+    await setup(hass, playing={"den_speaker": "playing"})
+    await say(hass, "queue album Dark Side in the den")
+    assert plays == [play("Dark Side", "album", "media_player.den_speaker", enqueue="next")]
+    assert shuffles == []
+
+
+async def test_a_queue_request_is_never_a_shuffle(hass):
+    await setup(hass, playing={"den_speaker": "playing"})
+    await say(hass, "queue shuffle dance in the den")
+    assert shuffles == []
+    assert plays[0]["enqueue"] == "next"
+
+
+@pytest.mark.parametrize(
+    ("sentence", "media_id", "media_type"),
+    [
+        ("queue underworld in the den", "underworld", "artist"),
+        ("queue artist Iron Maiden in the den", "Iron Maiden", "artist"),
+        ("queue album Dark Side in the den", "Dark Side", "album"),
+        ("queue playlist Classic Rock in the den", "Classic Rock", "playlist"),
+        ("queue radio BBC Radio 1 in the den", "BBC Radio 1", "radio"),
+        ("queue song Money in the den", "Money", "track"),
+    ],
+)
+async def test_queue_takes_every_item_type(hass, sentence, media_id, media_type):
+    await setup(hass, playing={"den_speaker": "playing"})
+    assert await say(hass, sentence) == f"Queued {media_id} on Den speaker."
+    assert plays == [play(media_id, media_type, "media_player.den_speaker", enqueue="next")]
+
+
+@pytest.mark.parametrize("state", ["playing", "buffering", "paused"])
+async def test_queue_plays_next_while_the_output_has_music(hass, state):
+    await setup(hass, playing={"den_speaker": state})
+    await say(hass, "queue underworld in the den")
+    assert plays[0]["enqueue"] == "next"
+
+
+@pytest.mark.parametrize("state", ["idle", "off", "standby"])
+async def test_queue_on_an_idle_output_plays_now(hass, state):
+    await setup(hass, playing={"den_speaker": state})
+    assert await say(hass, "queue underworld in the den") == "Queued underworld on Den speaker."
+    assert plays == [play("underworld", "artist", "media_player.den_speaker", enqueue="play")]
+
+
+async def test_queue_uses_the_satellite_room_and_the_fallback(hass):
+    sats = await setup(hass, playing={"den_speaker": "playing"})
+    await say(hass, "queue underworld", device_id=sats["den"])
+    await say(hass, "queue underworld", device_id=sats["none"])
+    assert [p["entity_id"] for p in plays] == [["media_player.den_speaker"], ["media_player.garage_speaker"]]
+
+
+async def test_queue_uses_the_disco_group_while_the_room_is_in_disco_mode(hass):
+    await setup(hass, playing={"den_ledfx_group": "playing"})
+    assert await say(hass, "queue Money by Pink Floyd in the den") == "Queued Money on Den LedFX group."
+    assert plays == [play("Money", "track", "media_player.den_ledfx_group", artist="Pink Floyd", enqueue="next")]
+
+
+async def test_queue_with_no_item_or_room_is_answered(hass):
+    await setup(hass, rooms=[])
+    assert await say(hass, "queue in the den") == "I did not catch what to play."
+    await say(hass, "queue underworld in the moon")
+    assert plays == []
+
+
+async def test_queue_to_an_unavailable_output_is_refused(hass):
+    await setup(hass, playing={"den_speaker": "unavailable"})
+    assert await say(hass, "queue underworld in the den") == "Den speaker is not available."
+    assert plays == []
+
+
+async def test_queue_finds_the_track_by_search_and_queues_its_uri(hass):
+    rooms = [{"names": "study", "default_player": "media_player.den_speaker"}]
+    await setup(hass, rooms=rooms, playing={"den_speaker": "playing"}, results=SEARCH_RESULTS)
+    reply = await say(hass, "enqueue the sidewinder sleeps tonight by R. E. M. in the study")
+    assert reply == "Queued Sidewinder Sleeps Tonite on Den speaker."
+    assert plays == [
+        {
+            "entity_id": ["media_player.den_speaker"],
+            "media_id": "library://track/101",
+            "media_type": "track",
+            "enqueue": "next",
+            "extra": [],
+        }
+    ]
+
+
+async def test_queue_without_a_matching_track_queues_nothing(hass):
+    rooms = [{"names": "study", "default_player": "media_player.den_speaker"}]
+    await setup(hass, rooms=rooms, playing={"den_speaker": "playing"}, results=SEARCH_RESULTS)
+    reply = await say(hass, "queue money by nobody in the study")
+    assert reply.startswith("I cannot find")
+    assert plays == []
+
+
+async def test_a_play_request_sets_no_enqueue(hass):
+    await setup(hass, playing={"den_speaker": "playing"})
+    await say(hass, "play underworld in the den")
+    assert "enqueue" not in plays[0]
+
+
+async def test_custom_queue_sentence_and_reply(hass):
+    await setup(
+        hass,
+        playing={"den_speaker": "playing"},
+        inputs={
+            "queue_sentences": ["add {media_query} next in [the ]{room}"],
+            "response_queued": "Next up: {{ media_title }} in {{ destination_name }}",
+        },
+    )
+    assert await say(hass, "add underworld next in the den") == "Next up: underworld in Den speaker"
+    assert plays[0]["enqueue"] == "next"
+
+
+PUMPKINS = [
+    track("Today", "library://track/70553", "Smashing Pumpkins"),
+    track("Today", "library://track/38192", "The Smashing Pumpkins"),
+]
+PUMPKIN_RESULTS = {
+    # Without the artist the short title returns five tracks by other artists.
+    "today": [track("Things We Said Today", "plex--x://track/1", "The Beatles")] * 5,
+    ("today", "smashing pumpkins"): PUMPKINS,
+}
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "play today by the smashing pumpkins in the den",
+        "play today by The Smashing Pumpkins in the den",
+        "play today by smashing pumpkins in the den",
+        "queue today by the smashing pumpkins in the den",
+    ],
+)
+async def test_a_short_title_is_found_through_the_spoken_artist(hass, sentence):
+    await setup(hass, playing={"den_speaker": "playing"}, results=PUMPKIN_RESULTS)
+    reply = await say(hass, sentence)
+    assert reply.endswith("Today on Den speaker."), reply
+    assert plays[0]["media_id"] == "library://track/70553"
+    assert plays[0]["media_type"] == "track"
+    assert "artist" not in plays[0]
+
+
+async def test_the_search_names_the_spoken_artist_and_asks_for_25_results(hass):
+    await setup(hass, results=SEARCH_RESULTS)
+    await say(hass, "play Money by Pink Floyd in the den")
+    assert search_calls == [
+        {"config_entry_id": search_calls[0]["config_entry_id"], "name": "Money", "media_type": ["track"], "artist": "Pink Floyd", "limit": 25}
+    ]
+
+
+async def test_the_short_search_also_names_the_artist(hass):
+    rooms = [{"names": "study", "default_player": "media_player.den_speaker"}]
+    await setup(hass, rooms=rooms, results=SEARCH_RESULTS)
+    await say(hass, "play the sidewinder sleeps tonight by R. E. M. in the study")
+    assert [(c["name"], c["artist"], c["limit"]) for c in search_calls] == [
+        ("sidewinder sleeps tonight", "R.E.M.", 25),
+        ("sidewinder sleeps", "R.E.M.", 25),
+    ]
+
+
+async def test_a_track_request_without_an_artist_sends_no_artist(hass):
+    await setup(hass, results=SEARCH_RESULTS)
+    await say(hass, "play track Money in the den")
+    assert "artist" not in search_calls[0]
+    assert search_calls[0]["limit"] == 25
+
+
 async def test_commands_one_after_another_each_use_the_current_state(hass):
     await setup(hass, playing={"den_speaker": "playing"})
     await say(hass, "move the music from the den to the cellar")
@@ -1873,6 +2077,7 @@ REPLY_CLASS = [
     ("Music is playing in more than one", "ambiguous"), ("That music is already", "same"),
     ("I cannot find a LedFX group", "no_disco_group"), ("Playing", "ok"), ("Shuffling", "ok"),
     ("I did not catch", "no_item"), ("Say which room", "no_room"), ("Paused", "ok"),
+    ("Queued", "ok"),
 ]
 
 
@@ -2109,10 +2314,11 @@ def random_request(rnd):
         if not query and not room:
             room = rnd.choice(SPOKEN)
         shuffle = rnd.random() < 0.2
-        verb = "shuffle" if shuffle else rnd.choice(["play", "listen to"])
+        queued = not shuffle and rnd.random() < 0.25
+        verb = "shuffle" if shuffle else rnd.choice(["queue", "enqueue"] if queued else ["play", "listen to"])
         preposition = rnd.choice(["in", "on"])
         text = " ".join(filter(None, [verb, query] + ([preposition, the() + room] if room else [])))
-        return "play", query, room, text, expected, shuffle
+        return "play", query, room, text, expected, shuffle, queued
     room = rnd.choice(SPOKEN)
     return "disco", room, None, case(f"disco in {the()}{room}")
 
@@ -2144,15 +2350,22 @@ async def test_blueprint_agrees_with_the_model(hass, include_paused, seed):
             assert calls == [] and plays == [] and shuffles == [], (i, text)
         elif kind == "play":
             actual = (status, None, plays[0]["entity_id"][0].removeprefix("media_player.") if plays else None)
-            assert len(plays) == len(shuffles) == (1 if status == "ok" else 0), (i, text, reply, plays, shuffles)
+            queued = play_args[2]
+            assert len(plays) == (1 if status == "ok" else 0), (i, text, reply, plays)
+            assert len(shuffles) == (1 if status == "ok" and not queued else 0), (i, text, reply, shuffles)
             assert calls == [], (i, text, calls)
             if plays:
                 media_id, media_type, artist = play_args[0]
                 assert plays[0]["media_id"] == media_id, (i, text, plays)
                 assert plays[0]["media_type"] == media_type, (i, text, plays)
                 assert plays[0].get("artist") == artist, (i, text, plays)
-                assert shuffles[0]["shuffle"] is play_args[1], (i, text, shuffles)
-                assert shuffles[0]["entity_id"] == plays[0]["entity_id"]
+                if queued:
+                    assert plays[0]["enqueue"] in ("next", "play"), (i, text, plays)
+                    assert reply.startswith("Queued "), (i, text, reply)
+                else:
+                    assert "enqueue" not in plays[0], (i, text, plays)
+                    assert shuffles[0]["shuffle"] is play_args[1], (i, text, shuffles)
+                    assert shuffles[0]["entity_id"] == plays[0]["entity_id"]
         else:
             actual = (
                 status,
