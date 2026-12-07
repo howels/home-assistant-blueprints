@@ -72,8 +72,11 @@ blueprint:
         display_size:
           name: Resolution
           description: >-
-            Resolution of the label. ETAG-525 is 256 by 128, ETAG-526 is 296 by
-            152, ETAG-530 is 360 by 240, and ETAG-534 is 400 by 300.
+            Resolution of the label. ETAG-525 is 256 by 128 and ETAG-526 is
+            296 by 152. ETAG-5300000B8A, the 3.5 inch label, is 360 by 240.
+            ETAG-5340001182, the 4.2 inch label, is 400 by 300. On the 4.2
+            inch label the type size stays the size used on the 3.5 inch
+            label, and the extra height is more rows.
           default: 360x240
           selector:
             select:
@@ -83,9 +86,9 @@ blueprint:
                   value: 256x128
                 - label: 296 x 152 (ETAG-526, 2.66 inch)
                   value: 296x152
-                - label: 360 x 240 (ETAG-530, 3.5 inch)
+                - label: 360 x 240 (ETAG-5300000B8A, 3.5 inch)
                   value: 360x240
-                - label: 400 x 300 (ETAG-534, 4.2 inch)
+                - label: 400 x 300 (ETAG-5340001182, 4.2 inch)
                   value: 400x300
         write_action:
           name: Write action
@@ -175,7 +178,8 @@ blueprint:
           name: Maximum events
           description: >-
             Upper limit on the rows. The resolution also limits the rows. The
-            3.5 inch label fits 7 rows including the "+N more" row.
+            3.5 inch label fits 7 rows and the 4.2 inch label fits 9,
+            including the "+N more" row.
           default: 8
           selector:
             number:
@@ -382,11 +386,12 @@ actions:
           {% endfor %}
         {% endfor %}
         {{ ns.rows | sort(attribute='ts') }}
+      ref_h: "{{ 240 if display_size == '400x300' else H }}"
       pad: "{{ (W * 0.03) | round(0) | int }}"
-      header_h: "{{ (H * 0.13) | round(0) | int }}"
+      header_h: "{{ (ref_h * 0.13) | round(0) | int }}"
       header_size: "{{ (header_h * 0.62) | round(0) | int }}"
       glyph_size: "{{ (header_h * 0.74) | round(0) | int }}"
-      row_h: "{{ (H * 0.12) | round(0) | int }}"
+      row_h: "{{ (ref_h * 0.12) | round(0) | int }}"
       size: "{{ (row_h * 0.66) | round(0) | int }}"
       emoji_size: "{{ [[((row_h * 0.7) | round(0) | int) // 2 * 2, 10] | max, 36] | min }}"
       body_top: "{{ header_h + 3 }}"

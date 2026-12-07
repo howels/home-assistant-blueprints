@@ -13,7 +13,7 @@ Five blueprints draw a dashboard on a PANDA / ETAG Bluetooth e-paper label throu
 ## Prerequisites
 
 1. Install the PANDA ESL integration and add the label as a device.
-2. Set the blueprint resolution to the label model: 256 x 128 (ETAG-525), 296 x 152 (ETAG-526), 360 x 240 (ETAG-530), or 400 x 300 (ETAG-534).
+2. Set the blueprint resolution to the label model: 256 x 128 (ETAG-525), 296 x 152 (ETAG-526), 360 x 240 (ETAG-5300000B8A, 3.5 inch), or 400 x 300 (ETAG-5340001182, 4.2 inch).
 3. For the agenda, calendar, and to-do blueprints, add the calendar and to-do integrations. Google Calendar creates one calendar entity per Google calendar. Google Tasks creates one to-do entity per task list.
 
 ## Import
@@ -41,6 +41,8 @@ Replace `panda_esl_agenda.yaml` with the file name of another blueprint from the
 The event text and the task text each start in their own column, so the checkbox sits close to its text when no task has a day.
 
 The rows are shared. When both lists are long, each keeps at least half of the rows. A short list leaves its unused rows to the other.
+
+The 3.5 inch label (ETAG-5300000B8A, 360 by 240) fits 7 rows, including the `+N more` row. The 4.2 inch label (ETAG-5340001182, 400 by 300) uses that same type size. The extra height is two more rows, so it fits 9. The to-do, calendar, and alerts blueprints use the same row height. The weather blueprint scales with the canvas, and both of those labels are tall enough for the forecast strip.
 
 When the panel has unused rows, a summary that does not fit one line wraps at a word boundary onto a second row, aligned under the first line of text. The wrap is limited to the unused rows, in order from the top. Without unused rows the text is cut with an ellipsis. The font size does not change.
 
@@ -100,14 +102,14 @@ https://cdn.jsdelivr.net/gh/hfg-gmuend/openmoji@15.1.0/color/72x72/{code}.png
 
 The brown circle (`1F7E4`) and the brown square (`1F7EB`) have no colour on the panel. With Dither brown emoji on, the blueprint draws a checkerboard of red and black pixels with a black outline, which reads as dark red. The black circle (`26AB`) stays solid black.
 
-The renderer resamples any image that is not drawn at its own size. Each dither image is therefore a PNG data URL at the exact emoji size. Emoji sizes are even numbers from 10 to 36 pixels, 70 per cent of the row height. The coloured shape covers the same share of the image as the OpenMoji black circle, so a brown circle and a black circle have the same diameter. Consecutive emoji touch, with 3 pixels before the text:
+The renderer resamples any image that is not drawn at its own size. Each dither image is therefore a PNG data URL at the exact emoji size. Emoji sizes are even numbers from 10 to 36 pixels, 70 per cent of the row height. On the 4.2 inch label the row height is the 3.5 inch row height, so the emoji stays 20 pixels. The coloured shape covers the same share of the image as the OpenMoji black circle, so a brown circle and a black circle have the same diameter. Consecutive emoji touch, with 3 pixels before the text:
 
 | Resolution | Emoji size |
 |----|----|
 | 256 x 128 | 10 |
 | 296 x 152 | 12 |
 | 360 x 240 | 20 |
-| 400 x 300 | 24 |
+| 400 x 300 | 20 |
 
 `tools/panda_dither_png.py` prints the images as a YAML block, for a different size or shape.
 

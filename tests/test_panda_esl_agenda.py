@@ -184,6 +184,30 @@ async def test_long_lists_share_the_rows(hass):
     in_canvas(data, 360, 240)
 
 
+async def test_four_inch_keeps_the_three_inch_type_and_adds_rows(hass):
+    now = dt_util.now()
+    one_event = {"calendar.work": {"events": [
+        {"start": (now + timedelta(hours=1)).isoformat(), "end": (now + timedelta(hours=2)).isoformat(), "summary": "Only event"}
+    ]}}
+    many_tasks = {"todo.shopping": {"items": [
+        {"summary": f"Task {i}", "uid": str(i), "status": "needs_action"} for i in range(12)
+    ]}}
+    calls, _ = await setup(
+        hass, {"display_size": "400x300", "max_items": 12}, ev=one_event, td=many_tasks
+    )
+    _, data = await run(hass, calls)
+    t = texts(data)
+    assert "Only event" in t
+    assert len([x for x in t if x.startswith("Task")]) == 7
+    assert "+5 more" in t
+    sizes = {
+        e["size"] for e in visible(data)
+        if e["type"] == "text" and str(e["value"]).startswith("Task")
+    }
+    assert sizes == {19}
+    in_canvas(data, 400, 300)
+
+
 async def test_short_list_leaves_its_rows_to_the_other(hass):
     now = dt_util.now()
     one_event = {"calendar.work": {"events": [

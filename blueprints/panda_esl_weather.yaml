@@ -19,9 +19,11 @@ blueprint:
 
     The layout is calculated from the display resolution. The label advertises
     its size in the tag ID: ETAG-525 is 256 by 128, ETAG-526 is 296 by 152,
-    ETAG-530 is 360 by 240, and ETAG-534 is 400 by 300. The forecast strip is
-    drawn only on displays 240 pixels or more in height. Black is used for text
-    and icons. Red marks rain, snow, and hail, today and in the forecast.
+    ETAG-5300000B8A is 360 by 240, and ETAG-5340001182 is 400 by 300. The
+    drawing fills the selected canvas. The forecast strip is drawn only on
+    displays 240 pixels or more in height, which is the 3.5 inch label and
+    the 4.2 inch label. Black is used for text and icons. Red marks rain,
+    snow, and hail, today and in the forecast.
 
 
     Icon style mdi draws Material Design Icons, which the integration bundles.
@@ -71,8 +73,10 @@ blueprint:
           name: Resolution
           description: >-
             Resolution of the label. Use the tag ID shown for the device in
-            Bluetooth: ETAG-525 is 256 by 128, ETAG-526 is 296 by 152,
-            ETAG-530 is 360 by 240, and ETAG-534 is 400 by 300.
+            Bluetooth. ETAG-525 is 256 by 128 and ETAG-526 is 296 by 152.
+            ETAG-5300000B8A, the 3.5 inch label, is 360 by 240.
+            ETAG-5340001182, the 4.2 inch label, is 400 by 300. The drawing
+            fills the selected canvas.
           default: 360x240
           selector:
             select:
@@ -82,9 +86,9 @@ blueprint:
                   value: 256x128
                 - label: 296 x 152 (ETAG-526, 2.66 inch)
                   value: 296x152
-                - label: 360 x 240 (ETAG-530, 3.5 inch)
+                - label: 360 x 240 (ETAG-5300000B8A, 3.5 inch)
                   value: 360x240
-                - label: 400 x 300 (ETAG-534, 4.2 inch)
+                - label: 400 x 300 (ETAG-5340001182, 4.2 inch)
                   value: 400x300
         write_action:
           name: Write action

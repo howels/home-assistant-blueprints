@@ -187,7 +187,7 @@ async def test_brown_is_not_dithered_when_switched_off(hass):
     assert images(data) == ["1F7E4", "1F7EB"]
 
 
-@pytest.mark.parametrize("size,h,n", [("256x128", 128, 10), ("296x152", 152, 12), ("360x240", 240, 20), ("400x300", 300, 24)])
+@pytest.mark.parametrize("size,h,n", [("256x128", 128, 10), ("296x152", 152, 12), ("360x240", 240, 20), ("400x300", 300, 20)])
 async def test_brown_dither_matches_the_emoji_size(hass, size, h, n):
     install(hass, "panda_esl_todo.yaml")
     calls = register_write(hass)
