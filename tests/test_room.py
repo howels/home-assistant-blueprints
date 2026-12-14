@@ -514,12 +514,50 @@ async def test_motion_while_occupancy_on_does_not_restore(hass, freezer):
     await hass.services.async_call("light", "turn_on", {"entity_id": "light.lamp_ct", "brightness": 10}, blocking=True)
     hass.bus.async_fire("occupancy_room_update", {"room": "study", "vacated": True})
     await env.pump()
+    await env.setsensor(M, "on")
+    await env.tick(1)
+    assert env.s("light.lamp_ct").attributes["brightness"] == 10
     await env.setsensor(M, "off")
     await env.tick(1)
+    # Occupied save refreshes the store; lights stay as the user left them.
+    assert env.s("light.lamp_ct").attributes["brightness"] == 10
+    assert env.store["study"]["snapshot"]["light.lamp_ct"]["brightness"] == 10
+    assert env.store["study"]["vacated"] is True
     await env.setsensor(M, "on")
     await env.tick(2)
     assert env.s("light.lamp_ct").attributes["brightness"] == 10
     assert env.store["study"]["vacated"] is True
+
+
+async def test_motion_off_while_occupied_saves_without_changing_lights(hass, freezer):
+    """Manual scene while occupied is stored when motion clears and occupancy holds."""
+    env = await build(hass, freezer, inputs={"sensors": [M, W], "hold_only_sensors": []})
+    await env.setsensor(M, "on")
+    await env.tick(2)
+    await env.setsensor(W, "on")
+    await env.tick(1)
+    await customise(env)
+    assert env.store["study"]["vacated"] is False
+    assert env.store["study"]["snapshot"] == {}
+    await env.setsensor(M, "off")
+    await env.tick(1)
+    assert env.s("light.lamp_ct").state == "on"
+    assert env.s("light.lamp_ct").attributes["brightness"] == 200
+    assert env.s("light.lamp_hs").state == "on"
+    assert env.store["study"]["vacated"] is False
+    assert env.store["study"]["snapshot"]["light.lamp_ct"]["brightness"] == 200
+    assert list(env.store["study"]["snapshot"]["light.lamp_hs"]["hs_color"]) == [120, 50]
+    assert env.s("scene.study_scene_tmp") is not None
+    # Full vacancy still turns lights off and keeps the occupied save.
+    await env.setsensor(W, "off")
+    await env.tick(31)
+    assert env.s("light.lamp_ct").state == "off"
+    assert env.store["study"]["vacated"] is True
+    assert env.store["study"]["snapshot"]["light.lamp_ct"]["brightness"] == 200
+    await env.setsensor(M, "on")
+    await env.tick(2)
+    assert env.s("light.lamp_ct").attributes["brightness"] == 200
+    assert env.store["study"]["vacated"] is False
 
 
 async def test_all_off_snapshot_uses_default_scene(hass, freezer):

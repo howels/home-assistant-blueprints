@@ -9,25 +9,37 @@ blueprint:
     room.
 
 
-    Entry. An entry occurs when an entry sensor changes from off to on while
-    the saved record says the room is vacated, and every other entry sensor and
-    hold-only sensor is off. The room was empty. A sensor that is already on,
-    including occupancy that stays on while a motion sensor flickers, blocks
-    the restore. Transitions from unavailable or unknown are ignored, so a
-    rebooting sensor does not trigger entry. It restores the lights only if
-    the time is inside the active hours, at least one selected person is home,
-    and the extra entry conditions pass. scene.apply applies the saved snapshot
-    only when that snapshot has a light, switch or fan on and that entity is
-    available. A snapshot that is empty or records every light off is not
-    applied. If there is no saved snapshot and the runtime scene
-    scene.<room>_scene_tmp exists, it is turned on. Otherwise the default scene
-    is turned on, and after the settle time the room is snapshotted into
+    Entry. The lights are restored only when the room transitions from
+    unoccupied to occupied: the saved record says vacated, and an entry sensor
+    changes from off to on while every other entry sensor and hold-only sensor
+    is off. That covers motion into an empty room (occupancy often follows) and
+    occupancy turning on with no motion edge in between. A sensor that is
+    already on, including occupancy that stays on while a motion sensor
+    flickers, blocks the restore. Transitions from unavailable or unknown are
+    ignored, so a rebooting sensor does not trigger entry. It restores the
+    lights only if the time is inside the active hours, at least one selected
+    person is home, and the extra entry conditions pass. scene.apply applies
+    the saved snapshot only when that snapshot has a light, switch or fan on
+    and that entity is available. A snapshot that is empty or records every
+    light off is not applied. If there is no saved snapshot and the runtime
+    scene scene.<room>_scene_tmp exists, it is turned on. Otherwise the default
+    scene is turned on, and after the settle time the room is snapshotted into
     scene.<room>_scene_tmp. The room counts as restored only if a light, switch
     or fan among the entities to save is on within 5 seconds. If not, for
     example because the lights were unavailable, vacated stays true and the
     next entry tries again. An entry refused by the hours or the people check
     is tried again when the active hours open and when a selected person
     arrives home, if a sensor is on then.
+
+
+    Occupied save. When an entry sensor changes from on to off and another
+    entry or hold-only sensor is still on, the room is still occupied. The
+    automation does not restore and does not turn the lights off. If a light,
+    switch or fan is on and the snapshot conditions pass, it updates the saved
+    snapshot and recreates scene.<room>_scene_tmp from the live states. A
+    manual scene change is therefore stored when motion clears while occupancy
+    holds, so the next vacancy and the next entry keep that scene. When the
+    last sensor clears, this path does nothing; vacancy owns that edge.
 
 
     Vacancy. When every entry sensor and hold-only sensor reports off for the
@@ -287,6 +299,14 @@ triggers:
     entity_id: !input sensors
     from: "off"
     to: "on"
+  # An entry sensor clears while another watched sensor still holds the room.
+  # Saves the live lights into the store and the runtime scene; does not restore
+  # or turn lights off. The last sensor clearing is left to vacancy.
+  - trigger: state
+    id: save
+    entity_id: !input sensors
+    from: "on"
+    to: "off"
   # Every watched sensor reports off for the clear delay. If any sensor is
   # unavailable or unknown, the room does not vacate.
   - trigger: template
@@ -341,7 +361,11 @@ variables:
        + clear_delay.get('minutes', 0) * 60 + clear_delay.get('seconds', 0)
        + clear_delay.get('milliseconds', 0) / 1000 }}
   # Evaluated when the trigger fires, before the run waits in the queue. Only
-  # the recheck filter below uses it. The run recomputes everything it acts on.
+  # the recheck and save filters below use these. The run recomputes what it acts on.
+  sensors_clear: >-
+    {% set watched = entry_sensors + hold_sensors %}
+    {{ watched | count > 0
+       and watched | select('is_state', 'off') | list | count == watched | count }}
   missed_vacancy: >-
     {% set rec = (state_attr(store, 'rooms') or {}).get(room) or {} %}
     {% set watched = entry_sensors + hold_sensors %}
@@ -354,7 +378,9 @@ variables:
 
 conditions:
   - condition: template
-    value_template: "{{ trigger.id != 'recheck' or missed_vacancy }}"
+    value_template: >-
+      {{ (trigger.id != 'recheck' or missed_vacancy)
+         and (trigger.id != 'save' or not sensors_clear) }}
 
 actions:
   # Read the saved record and the sensors now that this run has left the queue.
@@ -386,6 +412,35 @@ actions:
         {% set off = expand(watched) | selectattr('state', 'eq', 'off') | list %}
         {{ (now() - (off | map(attribute='last_changed') | max)).total_seconds()
            if watched | count > 0 and off | count == watched | count else 0 }}
+      snapshot_lights: "{{ snapshot_entities | select('match', '^light[.]') | list }}"
+      lights_on: >-
+        {{ snapshot_entities | select('match', '^(light|switch|fan)[.]')
+           | select('is_state', 'on') | list | count }}
+      # Keeps what scene.apply needs: the state, and for a light the brightness,
+      # effect, colour mode and the one colour attribute that matches that mode.
+      # Other colour attributes are derived. Built once for occupied save and vacancy.
+      live_snapshot: >-
+        {% set colour = {'color_temp': 'color_temp_kelvin', 'hs': 'hs_color',
+                         'rgb': 'rgb_color', 'rgbw': 'rgbw_color',
+                         'rgbww': 'rgbww_color', 'xy': 'xy_color'} %}
+        {% set ns = namespace(all={}) %}
+        {% for e in snapshot_entities %}
+          {% set st = states(e) %}
+          {% if st not in ['unavailable', 'unknown'] %}
+            {% set mode = state_attr(e, 'color_mode') %}
+            {% set keep = ['brightness', 'effect', 'color_mode', 'percentage', 'preset_mode']
+                          + ([colour[mode]] if mode in colour else []) %}
+            {% set item = namespace(v={'state': st}) %}
+            {% for k in keep %}
+              {% set v = state_attr(e, k) %}
+              {% if v is not none %}
+                {% set item.v = item.v | combine({k: v}) %}
+              {% endif %}
+            {% endfor %}
+            {% set ns.all = ns.all | combine({e: item.v}) %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.all }}
   - choose:
       # Publish the entity list, then recreate scene.<room>_scene_tmp when a
       # snapshot is already saved. The list event does not include snapshot
@@ -417,9 +472,33 @@ actions:
               room: "{{ room }}"
               entities: "{{ snapshot_entities }}"
 
-      # Someone entered a room that the vacancy run emptied. A motion edge
-      # while occupancy or another sensor is still on is not an entry: the
-      # room was not empty, so the saved snapshot is left alone.
+      # A sensor cleared but another still holds the room. Refresh the snapshot
+      # only. Do not restore lights and do not turn them off.
+      - alias: Save while still occupied
+        conditions:
+          - condition: trigger
+            id: save
+          - condition: template
+            value_template: "{{ not all_clear }}"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ lights_on > 0 and live_snapshot | length > 0 }}"
+              - condition: and
+                conditions: !input snapshot_conditions
+            then:
+              - event: occupancy_room_update
+                event_data:
+                  room: "{{ room }}"
+                  snapshot: "{{ live_snapshot }}"
+                  saved_at: "{{ now().isoformat() }}"
+              - action: scene.create
+                data:
+                  scene_id: "{{ scene_id }}"
+                  entities: "{{ live_snapshot }}"
+
+      # Unoccupied to occupied. A motion edge while occupancy or another sensor
+      # is still on is not an entry: the room was not empty.
       - alias: Entry
         conditions:
           - condition: template
@@ -504,54 +583,22 @@ actions:
           - condition: template
             value_template: "{{ all_clear }}"
         sequence:
-          # Read every state in one step. Nothing awaits between this and the
-          # event that saves it.
-          - variables:
-              snapshot_lights: "{{ snapshot_entities | select('match', '^light[.]') | list }}"
-              lights_on: >-
-                {{ snapshot_entities | select('match', '^(light|switch|fan)[.]')
-                   | select('is_state', 'on') | list | count }}
-              # Keeps what scene.apply needs: the state, and for a light the
-              # brightness, effect, colour mode and the one colour attribute
-              # that matches that mode. Other colour attributes are derived.
-              snapshot: >-
-                {% set colour = {'color_temp': 'color_temp_kelvin', 'hs': 'hs_color',
-                                 'rgb': 'rgb_color', 'rgbw': 'rgbw_color',
-                                 'rgbww': 'rgbww_color', 'xy': 'xy_color'} %}
-                {% set ns = namespace(all={}) %}
-                {% for e in snapshot_entities %}
-                  {% set st = states(e) %}
-                  {% if st not in ['unavailable', 'unknown'] %}
-                    {% set mode = state_attr(e, 'color_mode') %}
-                    {% set keep = ['brightness', 'effect', 'color_mode', 'percentage', 'preset_mode']
-                                  + ([colour[mode]] if mode in colour else []) %}
-                    {% set item = namespace(v={'state': st}) %}
-                    {% for k in keep %}
-                      {% set v = state_attr(e, k) %}
-                      {% if v is not none %}
-                        {% set item.v = item.v | combine({k: v}) %}
-                      {% endif %}
-                    {% endfor %}
-                    {% set ns.all = ns.all | combine({e: item.v}) %}
-                  {% endif %}
-                {% endfor %}
-                {{ ns.all }}
           - if:
               - condition: template
-                value_template: "{{ lights_on > 0 and snapshot | length > 0 }}"
+                value_template: "{{ lights_on > 0 and live_snapshot | length > 0 }}"
               - condition: and
                 conditions: !input snapshot_conditions
             then:
               - event: occupancy_room_update
                 event_data:
                   room: "{{ room }}"
-                  snapshot: "{{ snapshot }}"
+                  snapshot: "{{ live_snapshot }}"
                   saved_at: "{{ now().isoformat() }}"
                   vacated: true
               - action: scene.create
                 data:
                   scene_id: "{{ scene_id }}"
-                  entities: "{{ snapshot }}"
+                  entities: "{{ live_snapshot }}"
             else:
               - event: occupancy_room_update
                 event_data:
