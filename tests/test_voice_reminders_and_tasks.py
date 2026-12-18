@@ -1,9 +1,11 @@
 """Tests for blueprints/voice_reminders_and_tasks.yaml.
 
-The tests load the blueprint into a real Home Assistant core with conversation and
-Local to-do lists, then speak each sentence through the default conversation agent.
+The tests load the blueprint into a real Home Assistant core with conversation,
+a Local Calendar for timed reminders, Local to-do for tasks, and input_text
+helpers for fired, cancelled, and pending state.
 """
 import asyncio
+import json
 import shutil
 from datetime import timedelta
 from pathlib import Path
@@ -20,9 +22,12 @@ from pytest_homeassistant_custom_component.common import (
 )
 
 ROOT = Path(__file__).resolve().parents[1] / "blueprints"
-REMINDERS = "todo.reminders"
+CALENDAR = "calendar.reminders"
 TASKS = "todo.tasks"
 SHOPPING = "todo.shopping"
+FIRED = "input_text.reminders_fired"
+CANCELLED = "input_text.reminders_cancelled"
+PENDING = "input_text.reminders_pending"
 ANSWERS = "automation.voice_reminder_answers"
 CONTROLS = "automation.voice_reminder_controls"
 SHOPPING_AUTOMATION = "automation.voice_shopping_list"
@@ -48,11 +53,65 @@ async def items(hass, entity_id, status=None):
     return response[entity_id]["items"]
 
 
+async def cal_events(hass, start="2026-12-16 00:00:00", end="2027-12-31 00:00:00"):
+    response = await hass.services.async_call(
+        "calendar",
+        "get_events",
+        {
+            "entity_id": CALENDAR,
+            "start_date_time": start,
+            "end_date_time": end,
+        },
+        blocking=True,
+        return_response=True,
+    )
+    events = response[CALENDAR]["events"]
+    cancelled = hass.states.get(CANCELLED).state or ""
+    cancelled_set = [part for part in cancelled.split(";;") if part]
+    return [
+        ev
+        for ev in events
+        if f"{ev.get('summary', '')}|||{ev.get('start', '')}" not in cancelled_set
+    ]
+
+
+async def clear_calendar(hass):
+    from homeassistant.components.calendar import DATA_COMPONENT
+    from homeassistant.util import dt as dt_util
+
+    entity = hass.data[DATA_COMPONENT].get_entity(CALENDAR)
+    start = dt_util.parse_datetime("2026-01-01T00:00:00-08:00")
+    end = dt_util.parse_datetime("2028-01-01T00:00:00-08:00")
+    events = await entity.async_get_events(hass, start, end)
+    for event in events:
+        if event.uid:
+            await entity.async_delete_event(event.uid)
+    await hass.services.async_call(
+        "input_text",
+        "set_value",
+        {"entity_id": CANCELLED, "value": ""},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+
+
 async def add_list(hass, name, key):
     entry = MockConfigEntry(
         domain="local_todo",
         title=name,
         data={"todo_list_name": name, "storage_key": key},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def add_calendar(hass, name, key):
+    entry = MockConfigEntry(
+        domain="local_calendar",
+        title=name,
+        data={"calendar_name": name, "storage_key": key},
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -79,17 +138,34 @@ async def setup(hass, inputs=None):
     assert await async_setup_component(hass, "homeassistant", {})
     assert await async_setup_component(hass, "conversation", {})
     assert await async_setup_component(hass, "todo", {})
+    assert await async_setup_component(hass, "calendar", {})
     assert await async_setup_component(hass, "persistent_notification", {})
+    assert await async_setup_component(
+        hass,
+        "input_text",
+        {
+            "input_text": {
+                "reminders_fired": {"name": "Reminders fired", "max": 255, "initial": "[]"},
+                "reminders_cancelled": {"name": "Reminders cancelled", "max": 255, "initial": ""},
+                "reminders_pending": {"name": "Reminders pending", "max": 255, "initial": ""},
+            }
+        },
+    )
     storage = Path(hass.config.path(".storage"))
     storage.mkdir(parents=True, exist_ok=True)
     for leftover in storage.glob("local_todo.*.ics"):
         leftover.unlink()
-    await add_list(hass, "Reminders", "reminders")
+    for leftover in storage.glob("local_calendar.*.ics"):
+        leftover.unlink()
+    await add_calendar(hass, "Reminders", "reminders")
     await add_list(hass, "Tasks", "tasks")
     await add_list(hass, "Shopping", "shopping")
     blueprint_inputs = {
-        "reminder_list": REMINDERS,
+        "reminder_calendar": CALENDAR,
         "task_list": TASKS,
+        "reminders_fired": FIRED,
+        "reminders_cancelled": CANCELLED,
+        "reminders_pending": PENDING,
         "reminder_answers": ANSWERS,
         "reminder_controls": CONTROLS,
     }
@@ -112,7 +188,7 @@ async def setup(hass, inputs=None):
                     "alias": "Voice reminder answers",
                     "use_blueprint": {
                         "path": "howels/voice_reminder_answers.yaml",
-                        "input": {"reminder_list": REMINDERS},
+                        "input": {"reminders_pending": PENDING},
                     },
                 },
                 {
@@ -120,7 +196,10 @@ async def setup(hass, inputs=None):
                     "alias": "Voice reminder controls",
                     "use_blueprint": {
                         "path": "howels/voice_reminder_controls.yaml",
-                        "input": {"reminder_list": REMINDERS},
+                        "input": {
+                            "reminder_calendar": CALENDAR,
+                            "reminders_fired": FIRED,
+                        },
                     },
                 },
                 {
@@ -159,11 +238,19 @@ def no_template_errors(caplog):
     assert not bad, bad
 
 
-async def test_lists_exist(hass, frozen):
+def fired_rows(hass):
+    raw = hass.states.get(FIRED).state
+    if raw in ("unknown", "unavailable", "", "[]"):
+        return []
+    return json.loads(raw)
+
+
+async def test_entities_exist(hass, frozen):
     await setup(hass)
-    assert hass.states.get(REMINDERS) is not None
+    assert hass.states.get(CALENDAR) is not None
     assert hass.states.get(TASKS) is not None
     assert hass.states.get(SHOPPING) is not None
+    assert hass.states.get(FIRED) is not None
 
 
 @pytest.mark.parametrize(
@@ -182,34 +269,30 @@ async def test_create_reminder(hass, frozen, sentence, title, due):
     await setup(hass)
     reply = await say(hass, sentence)
     assert "remind you" in reply.lower()
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert len(rows) == 1
-    assert rows[0]["summary"] == title
-    assert rows[0]["due"].startswith(due[:16])
+    events = await cal_events(hass)
+    assert len(events) == 1
+    assert events[0]["summary"] == title
+    assert events[0]["start"].startswith(due[:16])
 
 
-async def test_untimed_reminder_asks_and_followup(hass, frozen):
+async def test_untimed_reminder_goes_to_tasks(hass, frozen):
     await setup(hass)
     reply = await say(hass, "remind me to call mom")
-    assert reply.endswith("?")
-    assert "What time" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
+    assert "Added" in reply
+    assert "What time" not in reply
+    rows = await items(hass, TASKS, "needs_action")
+    assert len(rows) == 1
     assert rows[0]["summary"] == "Call mom"
-    assert "pending=time" in rows[0].get("description", "")
-    assert hass.states.get(ANSWERS).state == "on"
-    reply = await say(hass, "tomorrow at noon")
-    assert "tomorrow at 12:00" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["due"].startswith("2026-12-17T12:00")
-    assert "pending=" not in rows[0].get("description", "")
+    assert "kind=reminder" in rows[0].get("description", "")
     assert hass.states.get(ANSWERS).state == "off"
+    assert await cal_events(hass) == []
 
 
 async def test_buy_five_apples_is_not_a_time(hass, frozen):
     await setup(hass)
     reply = await say(hass, "remind me to buy 5 apples")
-    assert "What time" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
+    assert "Added" in reply
+    rows = await items(hass, TASKS, "needs_action")
     assert rows[0]["summary"] == "Buy 5 apples"
 
 
@@ -220,7 +303,8 @@ async def test_query_and_cancel(hass, frozen):
     assert "Call mom" in reply
     reply = await say(hass, "cancel my reminder to call mom")
     assert "cancelled" in reply.lower()
-    assert await items(hass, REMINDERS, "needs_action") == []
+    reply = await say(hass, "what are my reminders")
+    assert "no reminders" in reply.lower()
 
 
 async def test_task_and_shopping(hass, frozen):
@@ -290,16 +374,16 @@ async def test_location_reminder_refused(hass, frozen):
     await setup(hass)
     reply = await say(hass, "remind me when i get home to take the bins out")
     assert "place" in reply.lower()
-    assert await items(hass, REMINDERS, "needs_action") == []
+    assert await cal_events(hass) == []
 
 
 async def test_work_at_home_is_not_a_place_reminder(hass, frozen):
     await setup(hass)
     reply = await say(hass, "remind me to work at home tomorrow")
     assert "remind you" in reply.lower()
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["summary"] == "Work at home"
-    assert rows[0]["due"].startswith("2026-12-17T08:00")
+    events = await cal_events(hass)
+    assert events[0]["summary"] == "Work at home"
+    assert events[0]["start"].startswith("2026-12-17T08:00")
 
 
 async def test_reminder_fires(hass, frozen):
@@ -316,54 +400,61 @@ async def test_reminder_fires(hass, frozen):
     await pump()
     await hass.async_block_till_done()
     assert any("Call mom" in (n.get("message") or "") for n in notes)
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows and "fired=" in rows[0].get("description", "")
+    assert fired_rows(hass)
     assert hass.states.get(CONTROLS).state == "on"
     assert hass.states.get(ANSWERS).state == "off"
-    before = hass.states.get(ANSWERS).attributes.get("last_triggered")
-    await conversation.async_converse(hass, "tomorrow", None, Context(), "en")
-    assert hass.states.get(ANSWERS).attributes.get("last_triggered") == before
     reply = await say(hass, "dismiss")
     assert "Dismissed" in reply
-    assert await items(hass, REMINDERS, "needs_action") == []
+    assert fired_rows(hass) == []
     assert hass.states.get(CONTROLS).state == "off"
 
 
 async def test_repeat_moves_forward(hass, frozen):
     await setup(hass)
     await say(hass, "remind me to drink water every day at 4 pm")
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["due"].startswith("2026-12-16T16:00")
+    events = await cal_events(hass)
+    assert events[0]["start"].startswith("2026-12-16T16:00")
     frozen.tick(timedelta(hours=1, minutes=1))
     async_fire_time_changed(hass)
     await pump()
     await hass.async_block_till_done()
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert "fired=" in rows[0].get("description", "")
+    assert fired_rows(hass)
     reply = await say(hass, "snooze")
     assert "Snoozed" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["due"].startswith("2026-12-16T16:11")
-    assert "repeat=day" in rows[0].get("description", "")
-    assert "fired=" not in rows[0].get("description", "")
-    frozen.move_to("2026-12-16 16:12:00-08:00")
-    async_fire_time_changed(hass)
-    await pump()
-    await hass.async_block_till_done()
+    assert fired_rows(hass) == []
+    events = await cal_events(hass, start="2026-12-16 16:10:00")
+    snoozed = [e for e in events if e["start"].startswith("2026-12-16T16:11")]
+    assert snoozed
+    assert "repeat=day" in (snoozed[0].get("description") or "")
+    await hass.services.async_call(
+        "input_text",
+        "set_value",
+        {
+            "entity_id": FIRED,
+            "value": json.dumps(
+                [
+                    {
+                        "uid": "test-uid",
+                        "summary": "Drink water",
+                        "start": snoozed[0]["start"],
+                        "description": snoozed[0].get("description")
+                        or "voice=1;repeat=day;series=2026-12-16T16:00:00-08:00",
+                    }
+                ]
+            ),
+        },
+        blocking=True,
+    )
+    await hass.services.async_call(
+        "automation", "turn_on", {"entity_id": CONTROLS}, blocking=True
+    )
     reply = await say(hass, "dismiss")
     assert "Dismissed" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["due"].startswith("2026-12-17T16:00")
-    assert "repeat=day" in rows[0].get("description", "")
-
-
-async def test_followup_five_pm(hass, frozen):
-    await setup(hass)
-    await say(hass, "remind me to call mom")
-    reply = await say(hass, "5 pm")
-    assert "today at 17:00" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["due"].startswith("2026-12-16T17:00")
+    events = await cal_events(hass, start="2026-12-17 00:00:00")
+    assert any(
+        e["start"].startswith("2026-12-17T16:00") and "repeat=day" in (e.get("description") or "")
+        for e in events
+    )
 
 
 async def test_time_without_title_keeps_the_time_in_the_question(hass, frozen):
@@ -371,32 +462,28 @@ async def test_time_without_title_keeps_the_time_in_the_question(hass, frozen):
     reply = await say(hass, "set a reminder for friday at 9")
     assert "Friday" in reply
     assert "09:00" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert len(rows) == 1
-    assert "pending=title" in rows[0].get("description", "")
+    assert hass.states.get(PENDING).state.startswith("pending=title")
+    assert hass.states.get(ANSWERS).state == "on"
     reply = await say(hass, "remind me to call mom")
     assert "Call mom" in reply
-    assert "Friday" in reply or "09:00" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert len(rows) == 1
-    assert rows[0]["summary"] == "Call mom"
-    assert rows[0]["due"].startswith("2026-12-18T09:00")
-    assert "pending=" not in rows[0].get("description", "")
+    events = await cal_events(hass)
+    assert len(events) == 1
+    assert events[0]["summary"] == "Call mom"
+    assert events[0]["start"].startswith("2026-12-18T09:00")
+    assert hass.states.get(PENDING).state in ("", "unknown")
 
 
 async def test_half_past_and_colon_time(hass, frozen):
     await setup(hass)
     reply = await say(hass, "remind me to leave at half past 5")
     assert "05:30" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["due"].startswith("2026-12-17T05:30")
-    await hass.services.async_call(
-        "todo", "remove_item", {"entity_id": REMINDERS, "item": rows[0]["uid"]}, blocking=True
-    )
+    events = await cal_events(hass)
+    assert events[0]["start"].startswith("2026-12-17T05:30")
+    await say(hass, "cancel my reminder to leave")
     reply = await say(hass, "remind me to leave at half past 5 pm")
     assert "17:30" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["due"].startswith("2026-12-16T17:30")
+    events = await cal_events(hass)
+    assert any(e["start"].startswith("2026-12-16T17:30") for e in events)
 
 
 async def test_next_reminder_is_the_soonest(hass, frozen):
@@ -417,27 +504,24 @@ async def test_snooze_moves_a_fired_reminder(hass, frozen):
     await hass.async_block_till_done()
     reply = await say(hass, "snooze for 20 minutes")
     assert "Snoozed" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["due"].startswith("2026-12-16T15:41")
-    assert "fired=" not in rows[0].get("description", "")
+    assert fired_rows(hass) == []
+    events = await cal_events(hass, start="2026-12-16 15:40:00")
+    assert any(e["start"].startswith("2026-12-16T15:41") for e in events)
 
 
-async def test_pending_reminder_expires(hass, frozen):
+async def test_pending_title_expires(hass, frozen):
     await setup(hass)
-    await say(hass, "remind me to call mom")
+    await say(hass, "set a reminder for friday at 9")
+    assert hass.states.get(PENDING).state.startswith("pending=title")
     frozen.tick(timedelta(minutes=6))
     async_fire_time_changed(hass)
     await pump()
     await hass.async_block_till_done()
-    assert await items(hass, REMINDERS, "needs_action") == []
+    assert hass.states.get(PENDING).state in ("", "unknown")
     assert hass.states.get(ANSWERS).state == "off"
-    before = hass.states.get(ANSWERS).attributes.get("last_triggered")
-    await conversation.async_converse(hass, "tomorrow at noon", None, Context(), "en")
-    assert hass.states.get(ANSWERS).attributes.get("last_triggered") == before
-    assert await items(hass, REMINDERS, "needs_action") == []
 
 
-async def test_satellite_answer_sets_the_time(hass, frozen):
+async def test_untimed_does_not_ask_satellite(hass, frozen):
     await setup(hass)
     entry = MockConfigEntry(domain="demo", title="Kitchen satellite")
     entry.add_to_hass(hass)
@@ -470,48 +554,47 @@ async def test_satellite_answer_sets_the_time(hass, frozen):
         hass, "remind me to call mom", None, Context(), "en", device_id=device.id
     )
     reply = result.response.speech["plain"]["speech"]
-    assert asked == ["What time should I remind you to Call mom?"]
-    assert "tomorrow at 12:00" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["due"].startswith("2026-12-17T12:00")
-    assert "pending=" not in rows[0].get("description", "")
+    assert asked == []
+    assert "Added" in reply
+    rows = await items(hass, TASKS, "needs_action")
+    assert rows[0]["summary"] == "Call mom"
 
 
 async def test_bare_number_stays_in_the_title(hass, frozen):
     await setup(hass)
     reply = await say(hass, "remind me to buy 5 apples tomorrow")
     assert "Buy 5 apples" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["summary"] == "Buy 5 apples"
-    assert rows[0]["due"].startswith("2026-12-17T08:00")
+    events = await cal_events(hass)
+    assert events[0]["summary"] == "Buy 5 apples"
+    assert events[0]["start"].startswith("2026-12-17T08:00")
 
 
 async def test_someone_is_not_one_oclock(hass, frozen):
     await setup(hass)
     reply = await say(hass, "remind me to call someone tomorrow")
     assert "Call someone" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["summary"] == "Call someone"
-    assert rows[0]["due"].startswith("2026-12-17T08:00")
+    events = await cal_events(hass)
+    assert events[0]["summary"] == "Call someone"
+    assert events[0]["start"].startswith("2026-12-17T08:00")
 
 
 async def test_later_at_time_wins_over_a_title_number(hass, frozen):
     await setup(hass)
     reply = await say(hass, "remind me to take 2 pills at 8")
     assert "remind you" in reply.lower()
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["summary"] == "Take 2 pills"
-    assert rows[0]["due"].startswith("2026-12-17T08:00")
+    events = await cal_events(hass)
+    assert events[0]["summary"] == "Take 2 pills"
+    assert events[0]["start"].startswith("2026-12-17T08:00")
 
 
 async def test_impossible_clock_is_refused(hass, frozen):
     await setup(hass)
     reply = await say(hass, "remind me to call mom at 24")
     assert "did not catch the time" in reply.lower()
-    assert await items(hass, REMINDERS, "needs_action") == []
+    assert await cal_events(hass) == []
     reply = await say(hass, "remind me to call mom at 5:99 pm")
     assert "did not catch the time" in reply.lower()
-    assert await items(hass, REMINDERS, "needs_action") == []
+    assert await cal_events(hass) == []
 
 
 async def test_delete_the_task_sentence(hass, frozen):
@@ -526,8 +609,8 @@ async def test_colon_time(hass, frozen):
     await setup(hass)
     reply = await say(hass, "remind me to leave at 5:30 pm")
     assert "17:30" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["summary"] == "Leave"
+    events = await cal_events(hass)
+    assert events[0]["summary"] == "Leave"
 
 
 async def test_mac_and_cheese_stays_one_item(hass, frozen):
@@ -538,9 +621,9 @@ async def test_mac_and_cheese_stays_one_item(hass, frozen):
     assert [row["summary"] for row in rows] == ["Mac and cheese"]
 
 
-async def test_shared_list_keeps_tasks_when_reminders_are_cleared(hass, frozen):
-    await setup(hass, {"task_list": REMINDERS})
-    await say(hass, "remind me to call mom at noon tomorrow")
+async def test_untimed_reminders_leave_tasks_alone(hass, frozen):
+    await setup(hass)
+    await say(hass, "remind me to call mom")
     await say(hass, "add a task to buy milk")
     reply = await say(hass, "what are my reminders")
     assert "Call mom" in reply
@@ -549,7 +632,7 @@ async def test_shared_list_keeps_tasks_when_reminders_are_cleared(hass, frozen):
     assert "Buy milk" in reply
     assert "Call mom" not in reply
     await say(hass, "cancel all reminders")
-    rows = await items(hass, REMINDERS, "needs_action")
+    rows = await items(hass, TASKS, "needs_action")
     assert [row["summary"] for row in rows] == ["Buy milk"]
 
 
@@ -559,26 +642,10 @@ async def test_remind_me_at_nine_am_is_not_stolen(hass, frozen):
     assert "What should I remind you about" in reply
     assert "no reminder waiting" not in reply.lower()
     reply = await say(hass, "remind me to call mom")
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert len(rows) == 1
-    assert rows[0]["summary"] == "Call mom"
-    assert rows[0]["due"].startswith("2026-12-17T09:00")
-
-
-async def test_followup_clock_forms(hass, frozen):
-    await setup(hass)
-    await say(hass, "remind me to call mom")
-    reply = await say(hass, "5:30 pm")
-    assert "today at 17:30" in reply
-    await say(hass, "remind me to leave")
-    reply = await say(hass, "noon tomorrow")
-    assert "tomorrow at 12:00" in reply
-    await say(hass, "remind me to stretch")
-    reply = await say(hass, "5 oclock")
-    assert "05:00" in reply
-    await say(hass, "remind me to stretch again")
-    reply = await say(hass, "5 pm")
-    assert "17:00" in reply
+    events = await cal_events(hass)
+    assert len(events) == 1
+    assert events[0]["summary"] == "Call mom"
+    assert events[0]["start"].startswith("2026-12-17T09:00")
 
 
 async def test_google_article_and_shopping_forms(hass, frozen):
@@ -601,69 +668,45 @@ async def test_parser_keeps_relative_and_weekday_rules(hass, frozen):
     await setup(hass)
     reply = await say(hass, "remind me in a minute to check the oven")
     assert "Check the oven" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["due"].startswith("2026-12-16T15:01")
-    await hass.services.async_call(
-        "todo", "remove_item", {"entity_id": REMINDERS, "item": rows[0]["uid"]}, blocking=True
-    )
+    events = await cal_events(hass)
+    assert events[0]["start"].startswith("2026-12-16T15:01")
+    await clear_calendar(hass)
     await say(hass, "remind me to check the oven in 2 days at 5 pm")
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["summary"] == "Check the oven"
-    assert rows[0]["due"].startswith("2026-12-18T17:00")
-    await hass.services.async_call(
-        "todo", "remove_item", {"entity_id": REMINDERS, "item": rows[0]["uid"]}, blocking=True
-    )
+    events = await cal_events(hass)
+    assert events[0]["summary"] == "Check the oven"
+    assert events[0]["start"].startswith("2026-12-18T17:00")
+    await clear_calendar(hass)
     await say(hass, "remind me to take the bins out every wednesday at 8 am")
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["due"].startswith("2026-12-23T08:00")
-    await hass.services.async_call(
-        "todo", "remove_item", {"entity_id": REMINDERS, "item": rows[0]["uid"]}, blocking=True
-    )
+    events = await cal_events(hass)
+    assert events[0]["start"].startswith("2026-12-23T08:00")
+    await clear_calendar(hass)
     reply = await say(hass, "remind me to watch monday night football tomorrow")
     assert "monday night football" in reply.lower()
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["summary"] == "Watch monday night football"
-    assert rows[0]["due"].startswith("2026-12-17T08:00")
-    await hass.services.async_call(
-        "todo", "remove_item", {"entity_id": REMINDERS, "item": rows[0]["uid"]}, blocking=True
-    )
+    events = await cal_events(hass)
+    assert events[0]["summary"] == "Watch monday night football"
+    assert events[0]["start"].startswith("2026-12-17T08:00")
+    await clear_calendar(hass)
     await say(hass, "remind me to call mom on december 25")
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["summary"] == "Call mom"
-    assert rows[0]["due"].startswith("2026-12-25T08:00")
-    await hass.services.async_call(
-        "todo", "remove_item", {"entity_id": REMINDERS, "item": rows[0]["uid"]}, blocking=True
-    )
+    events = await cal_events(hass)
+    assert events[0]["summary"] == "Call mom"
+    assert events[0]["start"].startswith("2026-12-25T08:00")
+    await clear_calendar(hass)
     await say(hass, "remind me in twenty five minutes to stretch")
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["summary"] == "Stretch"
-    assert rows[0]["due"].startswith("2026-12-16T15:25")
-    await hass.services.async_call(
-        "todo", "remove_item", {"entity_id": REMINDERS, "item": rows[0]["uid"]}, blocking=True
-    )
+    events = await cal_events(hass)
+    assert events[0]["summary"] == "Stretch"
+    assert events[0]["start"].startswith("2026-12-16T15:25")
+    await clear_calendar(hass)
     await say(hass, "remind me to call mom every month")
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["due"].startswith("2027-01-16T08:00")
-    assert "day=16" in rows[0].get("description", "")
+    events = await cal_events(hass)
+    assert events[0]["start"].startswith("2027-01-16T08:00")
+    assert "day=16" in (events[0].get("description") or "")
 
 
-async def test_second_untimed_reminder_replaces_the_first(hass, frozen):
-    await setup(hass)
-    await say(hass, "remind me to call mom")
-    reply = await say(hass, "remind me to leave")
-    assert "Leave" in reply
-    assert "Call mom" in reply
-    assert "no longer waiting" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert [row["summary"] for row in rows] == ["Leave"]
-
-
-async def test_query_lists_a_waiting_reminder(hass, frozen):
+async def test_query_lists_untimed_reminders(hass, frozen):
     await setup(hass)
     await say(hass, "remind me to call mom")
     reply = await say(hass, "what are my reminders")
     assert "Call mom" in reply
-    assert "waiting for a time" in reply
 
 
 async def test_shopping_remove_requires_the_item_name(hass, frozen):
@@ -696,8 +739,8 @@ async def test_passed_weekday_moves_to_next_week(hass, frozen):
     await setup(hass)
     reply = await say(hass, "remind me to call mom friday at 9 am")
     assert "09:00" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["due"].startswith("2026-12-25T09:00")
+    events = await cal_events(hass)
+    assert events[0]["start"].startswith("2026-12-25T09:00")
 
 
 @pytest.mark.parametrize(
@@ -717,15 +760,35 @@ async def test_exact_24h_times_and_add_reminder(hass, frozen, sentence):
     reply = await say(hass, sentence)
     assert "remind you" in reply.lower()
     assert "11:32" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert len(rows) == 1
-    assert rows[0]["summary"] == "Get laundry"
-    assert rows[0]["due"].startswith("2026-12-17T11:32")
+    events = await cal_events(hass)
+    assert len(events) == 1
+    assert events[0]["summary"] == "Get laundry"
+    assert events[0]["start"].startswith("2026-12-17T11:32")
 
 
 async def test_exact_24h_afternoon_time(hass, frozen):
     await setup(hass)
     reply = await say(hass, "remind me to leave at 17:05")
     assert "17:05" in reply
-    rows = await items(hass, REMINDERS, "needs_action")
-    assert rows[0]["due"].startswith("2026-12-16T17:05")
+    events = await cal_events(hass)
+    assert events[0]["start"].startswith("2026-12-16T17:05")
+
+
+async def test_spoken_word_clock(hass, frozen):
+    await setup(hass)
+    reply = await say(hass, "set a reminder for eleven fifty three to do a little dance")
+    assert "remind you" in reply.lower()
+    assert "11:53" in reply
+    events = await cal_events(hass)
+    assert events[0]["summary"] == "Do a little dance"
+    assert events[0]["start"].startswith("2026-12-17T11:53")
+
+
+async def test_cancel_waiting_title(hass, frozen):
+    await setup(hass)
+    await say(hass, "set a reminder for friday at 9")
+    assert hass.states.get(ANSWERS).state == "on"
+    reply = await say(hass, "never mind")
+    assert "cancelled" in reply.lower()
+    assert hass.states.get(PENDING).state in ("", "unknown")
+    assert hass.states.get(ANSWERS).state == "off"

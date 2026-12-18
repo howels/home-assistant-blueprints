@@ -7,16 +7,22 @@ blueprint:
     min_version: 2025.1.0
   description: >-
     Snoozes or dismisses a reminder that has just fired. The voice reminders
-    automation turns this automation on only while a reminder is marked fired.
-    While this automation is off, "snooze" and "dismiss" are not matched.
-    Create it from this blueprint, leave it off, and select it in the voice
-    reminders automation.
+    automation turns this automation on only while a reminder is marked fired
+    in the reminders fired helper. While this automation is off, "snooze" and
+    "dismiss" are not matched. Create it from this blueprint, leave it off,
+    and select it in the voice reminders automation. Snooze creates a new
+    calendar event. Home Assistant has no calendar.delete_event action.
   input:
-    reminder_list:
-      name: Reminder list
+    reminder_calendar:
+      name: Reminder calendar
       selector:
         entity:
-          domain: todo
+          domain: calendar
+    reminders_fired:
+      name: reminders_fired
+      selector:
+        entity:
+          domain: input_text
     snooze_minutes:
       name: Default snooze minutes
       default: 10
@@ -46,28 +52,16 @@ triggers:
     command: !input control_sentences
     id: control_reminder
 variables:
-  reminder_list: !input reminder_list
+  reminder_calendar: !input reminder_calendar
+  reminders_fired: !input reminders_fired
   snooze_minutes: !input snooze_minutes
 actions:
-  - action: todo.get_items
-    target:
-      entity_id: !input reminder_list
-    data:
-      status: needs_action
-    response_variable: list_response
   - variables:
       utterance: "{{ trigger.sentence | default('', true) | string }}"
+      fired_raw: "{{ states(reminders_fired) | default('[]', true) }}"
       fired_items: >-
-        {% set rows = ((list_response | default({}, true)).get(reminder_list) or {}).get('items') or [] %}
-        {% set ns = namespace(rows=[]) %}
-        {% for item in rows %}
-          {% set desc = item.description | default('', true) | string %}
-          {% if 'fired=' in desc %}
-            {% set ns.rows = ns.rows + [item] %}
-          {% endif %}
-        {% endfor %}
-        {{ ns.rows }}
-  - variables:
+        {% set raw = fired_raw if fired_raw not in ['unknown', 'unavailable', ''] else '[]' %}
+        {{ raw | from_json if raw is string else (raw or []) }}
       snooze_for: >-
         {% set found = utterance | regex_findall('(\\d+|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty)') %}
         {% set words = {'one':1,'two':2,'three':3,'four':4,'five':5,'six':6,'seven':7,'eight':8,'nine':9,'ten':10,'fifteen':15,'twenty':20,'thirty':30} %}
@@ -87,22 +81,41 @@ actions:
             value_template: "{{ utterance.startswith('snooze') }}"
         then:
           - variables:
-              next_due: "{{ (now() + timedelta(minutes=snooze_for | int)).strftime('%Y-%m-%d %H:%M:%S') }}"
+              next_due_text: "{{ (now() + timedelta(minutes=snooze_for | int)).strftime('%Y-%m-%d %H:%M:%S') }}"
+              next_end_text: "{{ (now() + timedelta(minutes=(snooze_for | int) + 5)).strftime('%Y-%m-%d %H:%M:%S') }}"
           - repeat:
               for_each: "{{ fired_items }}"
               sequence:
-                - action: todo.update_item
-                  target:
-                    entity_id: "{{ reminder_list }}"
-                  data:
-                    item: "{{ repeat.item.uid | default(repeat.item.summary) }}"
-                    due_datetime: "{{ next_due }}"
-                    description: >-
-                      {% set desc = repeat.item.description | default('', true) | string %}
+                - variables:
+                    desc: "{{ repeat.item.description | default('', true) | string }}"
+                    kept_desc: >-
                       {% set found = desc | regex_findall('repeat=([a-z]+)') %}
                       {% set day = desc | regex_findall('day=([0-9]+)') %}
                       {% set series = desc | regex_findall('series=([0-9T:\\-+]+)') %}
-                      {{ ('repeat=' ~ found[0] ~ (';day=' ~ day[0] if found[0] == 'month' and day else '') ~ (';series=' ~ series[0] if series else '')) if found else '' }}
+                      {% set parts = ['voice=1'] %}
+                      {% if found %}
+                        {% set parts = parts + ['repeat=' ~ found[0]] %}
+                        {% if found[0] == 'month' and day %}
+                          {% set parts = parts + ['day=' ~ day[0]] %}
+                        {% endif %}
+                        {% if series %}
+                          {% set parts = parts + ['series=' ~ series[0]] %}
+                        {% endif %}
+                      {% endif %}
+                      {{ parts | join(';') }}
+                - action: calendar.create_event
+                  target:
+                    entity_id: "{{ reminder_calendar }}"
+                  data:
+                    summary: "{{ repeat.item.summary }}"
+                    description: "{{ kept_desc }}"
+                    start_date_time: "{{ next_due_text }}"
+                    end_date_time: "{{ next_end_text }}"
+          - action: input_text.set_value
+            target:
+              entity_id: "{{ reminders_fired }}"
+            data:
+              value: "[]"
           - set_conversation_response: "Snoozed {{ fired_items | map(attribute='summary') | join(', ') }} for {{ snooze_for }} minutes."
         else:
           - repeat:
@@ -118,15 +131,14 @@ actions:
                       {{ found[0] | int if found else 1 }}
                     fired_at: >-
                       {% set series = fired_desc | regex_findall('series=([0-9T:\\-+]+)') %}
-                      {% set found = fired_desc | regex_findall('fired=([0-9T:\\-+]+)') %}
-                      {{ series[0] if series else (found[0] if found else repeat.item.due) }}
+                      {{ series[0] if series else repeat.item.start }}
                 - if:
                     - condition: template
                       value_template: "{{ fired_repeat != '' }}"
                   then:
                     - variables:
                         next_due: >-
-                          {% set due = as_datetime(fired_at) %}
+                          {% set due = as_local(as_datetime(fired_at)) %}
                           {% set rule = fired_repeat %}
                           {% set ns = namespace(nxt=due) %}
                           {% for _ in range(400) %}
@@ -158,39 +170,37 @@ actions:
                               {% endif %}
                             {% endif %}
                           {% endfor %}
-                          {{ ns.nxt.strftime('%Y-%m-%d %H:%M:%S') }}
-                    - action: todo.update_item
+                          {{ ns.nxt }}
+                        next_desc: >-
+                          {% set series = fired_desc | regex_findall('series=([0-9T:\\-+]+)') %}
+                          {% set parts = ['voice=1', 'repeat=' ~ fired_repeat] %}
+                          {% if fired_repeat == 'month' %}
+                            {% set parts = parts + ['day=' ~ fired_day] %}
+                          {% endif %}
+                          {% if series %}
+                            {% set parts = parts + ['series=' ~ series[0]] %}
+                          {% endif %}
+                          {{ parts | join(';') }}
+                    - action: calendar.create_event
                       target:
-                        entity_id: "{{ reminder_list }}"
+                        entity_id: "{{ reminder_calendar }}"
                       data:
-                        item: "{{ repeat.item.uid | default(repeat.item.summary) }}"
-                        due_datetime: "{{ next_due }}"
-                        description: "{{ 'repeat=' ~ fired_repeat ~ (';day=' ~ fired_day if fired_repeat == 'month' else '') }}"
-                  else:
-                    - action: todo.update_item
-                      target:
-                        entity_id: "{{ reminder_list }}"
-                      data:
-                        item: "{{ repeat.item.uid | default(repeat.item.summary) }}"
-                        status: completed
+                        summary: "{{ repeat.item.summary }}"
+                        description: "{{ next_desc }}"
+                        start_date_time: "{{ as_datetime(next_due).strftime('%Y-%m-%d %H:%M:%S') }}"
+                        end_date_time: "{{ (as_datetime(next_due) + timedelta(minutes=5)).strftime('%Y-%m-%d %H:%M:%S') }}"
+          - action: input_text.set_value
+            target:
+              entity_id: "{{ reminders_fired }}"
+            data:
+              value: "[]"
           - set_conversation_response: Dismissed.
-  - action: todo.get_items
-    target:
-      entity_id: !input reminder_list
-    data:
-      status: needs_action
-    response_variable: after_response
   - variables:
       still_needed: >-
-        {% set rows = ((after_response | default({}, true)).get(reminder_list) or {}).get('items') or [] %}
-        {% set ns = namespace(needed=false) %}
-        {% for item in rows %}
-          {% set desc = item.description | default('', true) | string %}
-          {% if 'fired=' in desc %}
-            {% set ns.needed = true %}
-          {% endif %}
-        {% endfor %}
-        {{ ns.needed }}
+        {% set raw = states(reminders_fired) | default('[]', true) %}
+        {% set raw = raw if raw not in ['unknown', 'unavailable', ''] else '[]' %}
+        {% set rows = raw | from_json if raw is string else (raw or []) %}
+        {{ rows | count > 0 }}
   - if:
       - condition: template
         value_template: "{{ still_needed in [false, 'False', 'false'] }}"

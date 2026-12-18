@@ -11,8 +11,8 @@ Home Assistant blueprints by howels.
 | `blueprints/zha_aurora_dimmer_lights.yaml` | Controls up to two light groups from a ZHA Aurora dimmer or smart knob. Handles step events and absolute level events, with adjustable sensitivity. |
 | `blueprints/ledfx_playback.yaml` | Starts and stops a room's LedFX player from the playing state of its Music Assistant players. |
 | `blueprints/music_assistant_room_transfer.yaml` | Voice commands for Music Assistant rooms. Plays an artist, album, track, playlist or radio station in a room ("play Money by Pink Floyd in the study"). Queues an item to play after the current track, with the queue kept ("queue Money by Pink Floyd in the study", "enqueue …"). Pauses a room ("pause the music in the study", "stop the music in the study"). Moves the playing queue from one room to another ("move the kitchen music to the bathroom"). Moves it to a room's LedFX group ("disco in the kitchen"). A room whose LedFX group is playing receives play and move requests on that group. Rooms and their default players are blueprint inputs. |
-| `blueprints/voice_reminders_and_tasks.yaml` | Voice commands for reminders and tasks, using the spoken forms of the non-LLM Google Assistant. "Remind me to call Mom at noon tomorrow" stores a timed reminder. A reminder with no time asks for the time. Due reminders are announced once a minute. |
-| `blueprints/voice_reminder_answers.yaml` | Follow-up time sentences and "never mind" for a waiting reminder. The automation starts off. The reminders automation turns it on only while a reminder is waiting. |
+| `blueprints/voice_reminders_and_tasks.yaml` | Voice commands for reminders and tasks, using the spoken forms of the non-LLM Google Assistant. Timed reminders are stored on a dedicated calendar. Untimed reminders go to the task list. Calendar event start fires the announcement. |
+| `blueprints/voice_reminder_answers.yaml` | "Never mind" and cancel for a reminder waiting for a title. The automation starts off. The reminders automation turns it on only while a reminder is waiting. |
 | `blueprints/voice_reminder_controls.yaml` | Snooze and dismiss sentences. The automation starts off. The reminders automation turns it on only while a reminder has fired. |
 | `blueprints/voice_shopping_list.yaml` | Shopping-list sentences. Create this automation only when those sentences should be handled here. While it is off, the built-in shopping-list intents keep the phrases. |
 | `blueprints/wled-matrix-album-art.yaml` | Shows a media player's album art on a WLED matrix and clears the matrix when playback stops. |
@@ -57,14 +57,15 @@ The blueprint replaces `blueprints/music_assistant_play_in_rooms.yaml`, which is
 
 ## Install voice reminders and tasks
 
-1. Create Local to-do lists for reminders and tasks. One list can serve both. Create a shopping list only if the shopping automation should answer shopping sentences.
-2. Import `https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/voice_reminder_answers.yaml` and create one automation from it. Select the reminder list. Leave that automation off. Use the same morning, afternoon, evening and night hours as the reminders automation.
-3. Import `https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/voice_reminder_controls.yaml` and create one automation from it. Select the reminder list. Leave that automation off.
-4. Import `https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/voice_reminders_and_tasks.yaml` and create one automation from it. Select the reminder list, the task list, the answers automation and the controls automation.
-5. Optional: import `https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/voice_shopping_list.yaml` and create one automation from it. Select the shopping list. Those sentences match before the built-in shopping-list intents. Leave that automation off, or do not create it, when the built-in intents should keep the phrases.
-6. Use the pipeline setting Prefer handling commands locally, or select the Home Assistant conversation agent. Automation conversation triggers run only in the built-in agent.
-7. Optional: add notify actions and Assist satellites that should speak a reminder when it fires.
-8. Say "remind me to call Mom at noon tomorrow". `examples/voice_reminders_and_tasks.md` lists the other spoken forms and the follow-up time sentences.
+1. Create a dedicated reminder calendar that supports `calendar.create_event` (Google Calendar or Local Calendar). Create a task list for tasks and untimed reminders (Google Tasks is suitable). Create a shopping list only if the shopping automation should answer shopping sentences.
+2. Create three `input_text` helpers: `reminders_fired` (initial value `[]`), `reminders_cancelled` (empty), and `reminders_pending` (empty). Set each helper's maximum length to 255.
+3. Import `https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/voice_reminder_answers.yaml` and create one automation from it. Select `reminders_pending`. Leave that automation off.
+4. Import `https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/voice_reminder_controls.yaml` and create one automation from it. Select the reminder calendar and `reminders_fired`. Leave that automation off.
+5. Import `https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/voice_reminders_and_tasks.yaml` and create one automation from it. Select the reminder calendar, the task list, the three helpers, the answers automation and the controls automation.
+6. Optional: import `https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/voice_shopping_list.yaml` and create one automation from it. Select the shopping list. Those sentences match before the built-in shopping-list intents. Leave that automation off, or do not create it, when the built-in intents should keep the phrases.
+7. Use the pipeline setting Prefer handling commands locally, or select the Home Assistant conversation agent. Automation conversation triggers run only in the built-in agent.
+8. Optional: add notify actions and Assist satellites that should speak a reminder when it fires.
+9. Say "remind me to call Mom at noon tomorrow". `examples/voice_reminders_and_tasks.md` lists the other spoken forms. Untimed reminders such as "remind me to call Mom" go to the task list without asking for a time.
 
 ## Install room_occupancy
 
