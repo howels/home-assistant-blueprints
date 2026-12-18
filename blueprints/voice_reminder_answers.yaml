@@ -608,8 +608,10 @@ actions:
                         {% set night = night_hour | int %}
                         {% set raw = spoken | default('', true) | string %}
                         {% set t = raw | lower | trim %}
+                        {% set t = t | regex_replace("\\b(\\d{1,2})[.](\\d{2})\\b", "\\1:\\2") %}
                         {% set t = t | replace("'", "") | replace("?", " ") | replace("!", " ") | replace(",", " ") | replace(".", " ") %}
                         {% set t = t | regex_replace(" +", " ") | trim %}
+                        {% set t = t | regex_replace("\\bat (\\d{1,2}) (\\d{2})\\b", "at \\1:\\2") %}
                         {% set t = t | regex_replace("\\ba m\\b", "am") | regex_replace("\\bp m\\b", "pm") | replace("o clock", "oclock") %}
                         {% set ones = {"zero":0,"oh":0,"a":1,"an":1,"one":1,"two":2,"three":3,"four":4,"five":5,"six":6,"seven":7,"eight":8,"nine":9,"ten":10,"eleven":11,"twelve":12,"thirteen":13,"fourteen":14,"fifteen":15,"sixteen":16,"seventeen":17,"eighteen":18,"nineteen":19,"twenty":20,"thirty":30,"forty":40,"fifty":50} %}
                         {% set weekdays = {"monday":0,"tuesday":1,"wednesday":2,"thursday":3,"friday":4,"saturday":5,"sunday":6} %}
@@ -821,23 +823,10 @@ actions:
                               {% set cand = ns.day.replace(hour=hour24, minute=minute) %}
                               {% if cand <= now() and ns.day.date() == now().date() %}{% set cand = cand + timedelta(days=7 if ns.named_day else 1) %}{% endif %}
                               {% set ns2.chosen = cand %}
-                            {% elif hour > 12 %}
+                            {% else %}
                               {% set cand = ns.day.replace(hour=hour, minute=minute) %}
                               {% if cand <= now() and ns.day.date() == now().date() %}{% set cand = cand + timedelta(days=7 if ns.named_day else 1) %}{% endif %}
                               {% set ns2.chosen = cand %}
-                            {% else %}
-                              {% set hours = [0, 12] if hour == 12 else [hour, hour + 12] %}
-                              {% set opts = namespace(rows=[]) %}
-                              {% for h in hours %}
-                                {% set cand = ns.day.replace(hour=h, minute=minute) %}
-                                {% if cand > now() %}{% set opts.rows = opts.rows + [cand] %}{% endif %}
-                              {% endfor %}
-                              {% if opts.rows %}
-                                {% set ns2.chosen = opts.rows | min %}
-                              {% else %}
-                                {% set hour24 = 0 if hour == 12 else hour %}
-                                {% set ns2.chosen = (ns.day + timedelta(days=7 if ns.named_day else 1)).replace(hour=hour24, minute=minute) %}
-                              {% endif %}
                             {% endif %}
                             {% set ns.when = ns2.chosen %}
                           {% elif not ns.bad_time and (ns.daypart or ns.explicit_date or ns.repeat) %}

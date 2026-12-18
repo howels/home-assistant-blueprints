@@ -387,6 +387,13 @@ async def test_time_without_title_keeps_the_time_in_the_question(hass, frozen):
 async def test_half_past_and_colon_time(hass, frozen):
     await setup(hass)
     reply = await say(hass, "remind me to leave at half past 5")
+    assert "05:30" in reply
+    rows = await items(hass, REMINDERS, "needs_action")
+    assert rows[0]["due"].startswith("2026-12-17T05:30")
+    await hass.services.async_call(
+        "todo", "remove_item", {"entity_id": REMINDERS, "item": rows[0]["uid"]}, blocking=True
+    )
+    reply = await say(hass, "remind me to leave at half past 5 pm")
     assert "17:30" in reply
     rows = await items(hass, REMINDERS, "needs_action")
     assert rows[0]["due"].startswith("2026-12-16T17:30")
@@ -494,7 +501,7 @@ async def test_later_at_time_wins_over_a_title_number(hass, frozen):
     assert "remind you" in reply.lower()
     rows = await items(hass, REMINDERS, "needs_action")
     assert rows[0]["summary"] == "Take 2 pills"
-    assert rows[0]["due"].startswith("2026-12-16T20:00")
+    assert rows[0]["due"].startswith("2026-12-17T08:00")
 
 
 async def test_impossible_clock_is_refused(hass, frozen):
@@ -568,6 +575,9 @@ async def test_followup_clock_forms(hass, frozen):
     assert "tomorrow at 12:00" in reply
     await say(hass, "remind me to stretch")
     reply = await say(hass, "5 oclock")
+    assert "05:00" in reply
+    await say(hass, "remind me to stretch again")
+    reply = await say(hass, "5 pm")
     assert "17:00" in reply
 
 
@@ -688,3 +698,34 @@ async def test_passed_weekday_moves_to_next_week(hass, frozen):
     assert "09:00" in reply
     rows = await items(hass, REMINDERS, "needs_action")
     assert rows[0]["due"].startswith("2026-12-25T09:00")
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "add reminder at 11:32 to get laundry",
+        "add a reminder at 11:32 to get laundry",
+        "remind me at 11:32 to get laundry",
+        "set a reminder at 11:32 to get laundry",
+        "remind me to get laundry at 11:32",
+        "remind me to get laundry at 11.32",
+        "remind me to get laundry at 11 32",
+    ],
+)
+async def test_exact_24h_times_and_add_reminder(hass, frozen, sentence):
+    await setup(hass)
+    reply = await say(hass, sentence)
+    assert "remind you" in reply.lower()
+    assert "11:32" in reply
+    rows = await items(hass, REMINDERS, "needs_action")
+    assert len(rows) == 1
+    assert rows[0]["summary"] == "Get laundry"
+    assert rows[0]["due"].startswith("2026-12-17T11:32")
+
+
+async def test_exact_24h_afternoon_time(hass, frozen):
+    await setup(hass)
+    reply = await say(hass, "remind me to leave at 17:05")
+    assert "17:05" in reply
+    rows = await items(hass, REMINDERS, "needs_action")
+    assert rows[0]["due"].startswith("2026-12-16T17:05")

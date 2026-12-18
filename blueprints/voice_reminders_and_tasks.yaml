@@ -26,8 +26,10 @@ blueprint:
     Reminders. "Remind me to call Mom at noon tomorrow", "remind me in 20
     minutes to check the oven", "set a reminder for Friday at 9 to call Mom"
     and "remind me to take the bins out every Wednesday at 8 pm" add an item
-    to the reminder list with a due time. A clock time with no am or pm uses
-    the next occurrence of that hour. A named weekday whose clock time has
+    to the reminder list with a due time. A clock time with no am or pm is
+    read as 24-hour time, so 11:32 is 11:32 and 17:05 is 17:05. If that time
+    has already passed today, the reminder moves to the same clock tomorrow.
+    Am or pm switches to a 12-hour reading. A named weekday whose clock time has
     already passed moves to the same weekday next week. Morning is 08:00,
     afternoon 13:00, evening 18:00 and night 21:00, unless those hours are
     changed. A date or a repeat with no clock uses the morning hour. "Remind
@@ -198,6 +200,14 @@ blueprint:
             - "[please|can you|could you] create a reminder for {request}"
             - "[please|can you|could you] create a reminder {request}"
             - "[please|can you|could you] create a reminder"
+            - "[please|can you|could you] add a reminder to {request}"
+            - "[please|can you|could you] add a reminder for {request}"
+            - "[please|can you|could you] add a reminder {request}"
+            - "[please|can you|could you] add a reminder"
+            - "[please|can you|could you] add reminder to {request}"
+            - "[please|can you|could you] add reminder for {request}"
+            - "[please|can you|could you] add reminder {request}"
+            - "[please|can you|could you] add reminder"
           selector:
             text:
               multiple: true
@@ -720,8 +730,10 @@ actions:
                         {% set night = night_hour | int %}
                         {% set raw = spoken | default('', true) | string %}
                         {% set t = raw | lower | trim %}
+                        {% set t = t | regex_replace("\\b(\\d{1,2})[.](\\d{2})\\b", "\\1:\\2") %}
                         {% set t = t | replace("'", "") | replace("?", " ") | replace("!", " ") | replace(",", " ") | replace(".", " ") %}
                         {% set t = t | regex_replace(" +", " ") | trim %}
+                        {% set t = t | regex_replace("\\bat (\\d{1,2}) (\\d{2})\\b", "at \\1:\\2") %}
                         {% set t = t | regex_replace("\\ba m\\b", "am") | regex_replace("\\bp m\\b", "pm") | replace("o clock", "oclock") %}
                         {% set ones = {"zero":0,"oh":0,"a":1,"an":1,"one":1,"two":2,"three":3,"four":4,"five":5,"six":6,"seven":7,"eight":8,"nine":9,"ten":10,"eleven":11,"twelve":12,"thirteen":13,"fourteen":14,"fifteen":15,"sixteen":16,"seventeen":17,"eighteen":18,"nineteen":19,"twenty":20,"thirty":30,"forty":40,"fifty":50} %}
                         {% set weekdays = {"monday":0,"tuesday":1,"wednesday":2,"thursday":3,"friday":4,"saturday":5,"sunday":6} %}
@@ -933,23 +945,10 @@ actions:
                               {% set cand = ns.day.replace(hour=hour24, minute=minute) %}
                               {% if cand <= now() and ns.day.date() == now().date() %}{% set cand = cand + timedelta(days=7 if ns.named_day else 1) %}{% endif %}
                               {% set ns2.chosen = cand %}
-                            {% elif hour > 12 %}
+                            {% else %}
                               {% set cand = ns.day.replace(hour=hour, minute=minute) %}
                               {% if cand <= now() and ns.day.date() == now().date() %}{% set cand = cand + timedelta(days=7 if ns.named_day else 1) %}{% endif %}
                               {% set ns2.chosen = cand %}
-                            {% else %}
-                              {% set hours = [0, 12] if hour == 12 else [hour, hour + 12] %}
-                              {% set opts = namespace(rows=[]) %}
-                              {% for h in hours %}
-                                {% set cand = ns.day.replace(hour=h, minute=minute) %}
-                                {% if cand > now() %}{% set opts.rows = opts.rows + [cand] %}{% endif %}
-                              {% endfor %}
-                              {% if opts.rows %}
-                                {% set ns2.chosen = opts.rows | min %}
-                              {% else %}
-                                {% set hour24 = 0 if hour == 12 else hour %}
-                                {% set ns2.chosen = (ns.day + timedelta(days=7 if ns.named_day else 1)).replace(hour=hour24, minute=minute) %}
-                              {% endif %}
                             {% endif %}
                             {% set ns.when = ns2.chosen %}
                           {% elif not ns.bad_time and (ns.daypart or ns.explicit_date or ns.repeat) %}
