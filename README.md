@@ -11,6 +11,10 @@ Home Assistant blueprints by howels.
 | `blueprints/zha_aurora_dimmer_lights.yaml` | Controls up to two light groups from a ZHA Aurora dimmer or smart knob. Handles step events and absolute level events, with adjustable sensitivity. |
 | `blueprints/ledfx_playback.yaml` | Starts and stops a room's LedFX player from the playing state of its Music Assistant players. |
 | `blueprints/music_assistant_room_transfer.yaml` | Voice commands for Music Assistant rooms. Plays an artist, album, track, playlist or radio station in a room ("play Money by Pink Floyd in the study"). Queues an item to play after the current track, with the queue kept ("queue Money by Pink Floyd in the study", "enqueue …"). Pauses a room ("pause the music in the study", "stop the music in the study"). Moves the playing queue from one room to another ("move the kitchen music to the bathroom"). Moves it to a room's LedFX group ("disco in the kitchen"). A room whose LedFX group is playing receives play and move requests on that group. Rooms and their default players are blueprint inputs. |
+| `blueprints/voice_reminders_and_tasks.yaml` | Voice commands for reminders and tasks, using the spoken forms of the non-LLM Google Assistant. "Remind me to call Mom at noon tomorrow" stores a timed reminder. A reminder with no time asks for the time. Due reminders are announced once a minute. |
+| `blueprints/voice_reminder_answers.yaml` | Follow-up time sentences and "never mind" for a waiting reminder. The automation starts off. The reminders automation turns it on only while a reminder is waiting. |
+| `blueprints/voice_reminder_controls.yaml` | Snooze and dismiss sentences. The automation starts off. The reminders automation turns it on only while a reminder has fired. |
+| `blueprints/voice_shopping_list.yaml` | Shopping-list sentences. Create this automation only when those sentences should be handled here. While it is off, the built-in shopping-list intents keep the phrases. |
 | `blueprints/wled-matrix-album-art.yaml` | Shows a media player's album art on a WLED matrix and clears the matrix when playback stops. |
 | `blueprints/panda_esl_weather.yaml` | Draws current weather and a three day forecast on a PANDA / ETAG Bluetooth e-paper label through the PANDA ESL integration. Icon style is Material Design Icons or OpenMoji pictures. |
 | `blueprints/panda_esl_todo.yaml` | Draws the open items of a to-do entity, with due dates, on a PANDA ESL label. |
@@ -19,6 +23,7 @@ Home Assistant blueprints by howels.
 | `blueprints/panda_esl_alerts.yaml` | Lists watched entities that are in a problem state, such as open doors and low batteries, on a PANDA ESL label. |
 | `blueprints/panda_esl_*.yaml` emoji | Icon style emoji draws OpenMoji PNGs through the `dlimg` element. The panel shows black, white, and red, so red parts stay red, outlines turn black, and yellow is drawn as red. The brown circle and square are drawn as a red and black checkerboard. `tools/panda_dither_png.py` generates those images. The default image URL points at jsDelivr; set the emoji image URL to a local folder to avoid the download. OpenMoji is licensed CC BY-SA 4.0. |
 | `examples/panda_esl.md` | Prerequisites, import URLs, layout, colours, and emoji handling for the PANDA ESL blueprints. |
+| `examples/voice_reminders_and_tasks.md` | Lists, pipeline setting, and spoken forms for the voice reminders and tasks blueprint. |
 | `examples/occupancy_scene_store.yaml` | Template sensor that keeps the saved snapshots across restarts. |
 | `tests/` | pytest suite that runs the blueprint in a real Home Assistant core. |
 
@@ -49,6 +54,17 @@ Home Assistant blueprints by howels.
 5. Say "play underworld in the study", "pause the music in the study", "play Money by Pink Floyd in the kitchen", "queue Money by Pink Floyd in the kitchen", "move the kitchen music to the bathroom", "transfer the music to the bathroom" or "disco in the kitchen". The blueprint description lists the sentences, the item types, and the rules for choosing the source, the output player and the LedFX group.
 
 The blueprint replaces `blueprints/music_assistant_play_in_rooms.yaml`, which is removed. Existing automations that use the old file name stop working. Create the automation again from the combined blueprint.
+
+## Install voice reminders and tasks
+
+1. Create Local to-do lists for reminders and tasks. One list can serve both. Create a shopping list only if the shopping automation should answer shopping sentences.
+2. Import `https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/voice_reminder_answers.yaml` and create one automation from it. Select the reminder list. Leave that automation off. Use the same morning, afternoon, evening and night hours as the reminders automation.
+3. Import `https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/voice_reminder_controls.yaml` and create one automation from it. Select the reminder list. Leave that automation off.
+4. Import `https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/voice_reminders_and_tasks.yaml` and create one automation from it. Select the reminder list, the task list, the answers automation and the controls automation.
+5. Optional: import `https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/voice_shopping_list.yaml` and create one automation from it. Select the shopping list. Those sentences match before the built-in shopping-list intents. Leave that automation off, or do not create it, when the built-in intents should keep the phrases.
+6. Use the pipeline setting Prefer handling commands locally, or select the Home Assistant conversation agent. Automation conversation triggers run only in the built-in agent.
+7. Optional: add notify actions and Assist satellites that should speak a reminder when it fires.
+8. Say "remind me to call Mom at noon tomorrow". `examples/voice_reminders_and_tasks.md` lists the other spoken forms and the follow-up time sentences.
 
 ## Install room_occupancy
 

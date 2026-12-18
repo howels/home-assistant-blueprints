@@ -1,0 +1,1350 @@
+blueprint:
+  name: Voice reminders and tasks
+  author: howels
+  domain: automation
+  source_url: https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/voice_reminders_and_tasks.yaml
+  homeassistant:
+    min_version: 2025.1.0
+  description: >-
+    Takes reminders and tasks from Home Assistant voice, using the spoken
+    forms of the non-LLM Google Assistant. The Home Assistant conversation
+    agent matches the sentences before any built-in intent, so no language
+    model is involved. Prefer handling commands locally, or select the Home
+    Assistant conversation agent.
+
+    Follow-up time sentences live on the voice reminder answers automation.
+    Snooze and dismiss live on the voice reminder controls automation. Both
+    start off. This automation turns the answers automation on only while a
+    reminder is waiting for a time or a title, and turns the controls
+    automation on only while a reminder has fired and not been dismissed or
+    snoozed. While those automations are off, "tomorrow", "5 pm" and "snooze"
+    are not matched here. Shopping sentences live on the voice shopping list
+    automation. Create that automation only when this setup should own those
+    sentences.
+
+
+    Reminders. "Remind me to call Mom at noon tomorrow", "remind me in 20
+    minutes to check the oven", "set a reminder for Friday at 9 to call Mom"
+    and "remind me to take the bins out every Wednesday at 8 pm" add an item
+    to the reminder list with a due time. A clock time with no am or pm uses
+    the next occurrence of that hour. A named weekday whose clock time has
+    already passed moves to the same weekday next week. Morning is 08:00,
+    afternoon 13:00, evening 18:00 and night 21:00, unless those hours are
+    changed. A date or a repeat with no clock uses the morning hour. "Remind
+    me to call Mom" with no time asks "What time should I remind you to call
+    Mom?" On an Assist satellite that supports questions, the same run listens
+    for the answer. Otherwise the item is held as waiting for a time, and the
+    next utterance such as "tomorrow at noon" or "at 5" sets the time, but
+    only while the answers automation is on. Only one reminder waits for a
+    time or a title. A waiting reminder expires after five minutes. "Set a reminder for Friday at 9" keeps that time, and the
+    next "remind me to" sentence supplies the title. A place reminder, such as "when I get home", is refused. The
+    reminder list must store a due time and a description, which Local to-do
+    does. Google Tasks stores a due date only, so a timed reminder is refused
+    on that list.
+
+
+    Firing. Once a minute, and when Home Assistant starts, each open reminder
+    whose due time has passed is announced. The announcement is a persistent
+    notification, the optional notify actions, and speech on the selected
+    Assist satellites. A one-shot reminder is then marked fired and stays on
+    the list until it is dismissed. A repeating reminder is also marked fired
+    and keeps its due time until it is dismissed or snoozed. "Dismiss" then
+    moves a repeating reminder to its next due time. "What are my reminders"
+    lists reminders that have not fired, and a reminder that is still waiting
+    for a time. "Snooze" moves every fired reminder ten minutes ahead.
+    "Snooze for 20 minutes" uses that delay. "Dismiss" or "that's done"
+    completes a fired one-shot reminder.
+
+
+    Tasks. "Add a task to buy milk", "create a task to call the dentist
+    tomorrow" and "add buy milk to my to do list" write the task list. A task
+    with a time is stored with that due time and is not announced, unless the
+    task list is the reminder list. "What are my tasks", "mark buy milk as
+    done" and "delete the task to buy milk" read and update that list.
+
+
+    Matching. Each create sentence starts with a fixed phrase such as "remind
+    me" or "add a task". The rest of the utterance is captured and parsed. A
+    sentence such as "set a timer for 5 minutes" does not match. Title text
+    keeps a bare number, so "buy 5 apples" is a title, and "at 5" is a time.
+
+
+    Lists. Create the lists before the automation. One Local to-do list can be
+    selected as both the reminder list and the task list. Tasks on a shared
+    list are marked in the description, so a reminder query and "cancel all
+    reminders" leave those tasks in place. The automation reads items with
+    todo.get_items and writes them with todo.add_item, todo.update_item and
+    todo.remove_item. Install steps are in the repository README.
+  input:
+    lists_section:
+      name: Lists
+      icon: mdi:format-list-checks
+      collapsed: false
+      input:
+        reminder_list:
+          name: Reminder list
+          description: >-
+            To-do list that stores reminders. It must support a due date and
+            time, and a description. Local to-do does. Google Tasks does not.
+          selector:
+            entity:
+              domain: todo
+        task_list:
+          name: Task list
+          description: To-do list that stores tasks. This may be the reminder list.
+          selector:
+            entity:
+              domain: todo
+    answers_section:
+      name: Reminder answers
+      icon: mdi:comment-question
+      collapsed: false
+      input:
+        reminder_answers:
+          name: Reminder answers automation
+          description: >-
+            Automation created from the voice reminder answers blueprint.
+            Leave that automation off. This automation turns it on while a
+            reminder is waiting for a time or a title.
+          selector:
+            entity:
+              domain: automation
+        reminder_controls:
+          name: Reminder controls automation
+          description: >-
+            Automation created from the voice reminder controls blueprint.
+            Leave that automation off. This automation turns it on while a
+            reminder has fired and has not been dismissed or snoozed.
+          selector:
+            entity:
+              domain: automation
+    announce_section:
+      name: Announcement
+      icon: mdi:bullhorn
+      collapsed: true
+      input:
+        notify_actions:
+          name: Notify actions
+          description: >-
+            Actions run when a reminder fires. A persistent notification is
+            always created. Add phone notifications here.
+          default: []
+          selector:
+            action: {}
+        announce_satellites:
+          name: Announce satellites
+          description: Assist satellites that speak a reminder when it fires.
+          default: []
+          selector:
+            entity:
+              domain: assist_satellite
+              multiple: true
+    time_section:
+      name: Default hours
+      icon: mdi:clock-outline
+      collapsed: true
+      input:
+        morning_hour:
+          name: Morning hour
+          description: Hour used for morning, and for a date or repeat with no clock.
+          default: 8
+          selector:
+            number:
+              min: 0
+              max: 23
+              mode: box
+        afternoon_hour:
+          name: Afternoon hour
+          default: 13
+          selector:
+            number:
+              min: 0
+              max: 23
+              mode: box
+        evening_hour:
+          name: Evening hour
+          default: 18
+          selector:
+            number:
+              min: 0
+              max: 23
+              mode: box
+        night_hour:
+          name: Night hour
+          description: Hour used for night and tonight.
+          default: 21
+          selector:
+            number:
+              min: 0
+              max: 23
+              mode: box
+    sentences_section:
+      name: Sentences
+      icon: mdi:microphone
+      collapsed: true
+      input:
+        reminder_create_sentences:
+          name: Create reminder sentences
+          description: Use {request} for the reminder text and time.
+          default:
+            - "[please|can you|could you] remind me to {request}"
+            - "[please|can you|could you] remind me {request}"
+            - "[please|can you|could you] remind me"
+            - "[please|can you|could you] set a reminder to {request}"
+            - "[please|can you|could you] set a reminder for {request}"
+            - "[please|can you|could you] set a reminder {request}"
+            - "[please|can you|could you] set a reminder"
+            - "[please|can you|could you] create a reminder to {request}"
+            - "[please|can you|could you] create a reminder for {request}"
+            - "[please|can you|could you] create a reminder {request}"
+            - "[please|can you|could you] create a reminder"
+          selector:
+            text:
+              multiple: true
+        reminder_query_sentences:
+          name: Query reminder sentences
+          default:
+            - what are my reminders
+            - what reminders do i have
+            - do i have any reminders
+            - show [me] [my] reminders
+            - what is my next reminder
+            - what's my next reminder
+            - what are my reminders today
+            - what are my reminders tomorrow
+            - what are my reminders for tomorrow
+            - what are my reminders for today
+          selector:
+            text:
+              multiple: true
+        reminder_cancel_sentences:
+          name: Cancel reminder sentences
+          description: Use {request} for the reminder title.
+          default:
+            - cancel [my|the] reminder to {request}
+            - cancel [my|the] reminder about {request}
+            - cancel [my|the] reminder for {request}
+            - cancel [my|the] reminder {request}
+            - delete [my|the] reminder to {request}
+            - delete [my|the] reminder about {request}
+            - delete [my|the] reminder {request}
+            - remove [my|the] reminder to {request}
+            - cancel all [of] [my] reminders
+            - delete all [of] [my] reminders
+            - remove all [of] [my] reminders
+          selector:
+            text:
+              multiple: true
+        task_create_sentences:
+          name: Create task sentences
+          default:
+            - "[please|can you|could you] add a task to {request}"
+            - "[please|can you|could you] add a task {request}"
+            - "[please|can you|could you] add a task"
+            - "[please|can you|could you] create a task to {request}"
+            - "[please|can you|could you] create a task {request}"
+            - "[please|can you|could you] create a task"
+            - "[please|can you|could you] set a task to {request}"
+            - "[please|can you|could you] set a task {request}"
+            - "[please|can you|could you] set a task"
+            - new task {request}
+            - add {request} to [my|the] tasks
+            - add {request} to [my|the] task list
+            - add {request} to [my|the] to do list
+            - add {request} to [my|the] todo list
+            - put {request} on [my|the] to do list
+            - put {request} on [my|the] task list
+          selector:
+            text:
+              multiple: true
+        task_query_sentences:
+          name: Query task sentences
+          default:
+            - what are my tasks
+            - what tasks do i have
+            - show [me] [my] tasks
+            - what's on my task list
+            - what is on my task list
+            - what's on my to do list
+            - what is on my to do list
+            - what's on my todo list
+          selector:
+            text:
+              multiple: true
+        task_complete_sentences:
+          name: Complete task sentences
+          default:
+            - mark [my|the] task to {request} as (done|complete|completed)
+            - mark [my|the] task {request} as (done|complete|completed)
+            - mark {request} as (done|complete|completed)
+            - complete [the] task [to] {request}
+          selector:
+            text:
+              multiple: true
+        task_delete_sentences:
+          name: Delete task sentences
+          default:
+            - delete [the] [my] task to {request}
+            - delete [the] [my] task {request}
+            - remove [the] [my] task to {request}
+            - remove [the] [my] task {request}
+            - delete all [of] [my] tasks
+          selector:
+            text:
+              multiple: true
+mode: queued
+max: 10
+triggers:
+  - trigger: conversation
+    command: !input reminder_create_sentences
+    id: create_reminder
+  - trigger: conversation
+    command: !input reminder_query_sentences
+    id: query_reminder
+  - trigger: conversation
+    command: !input reminder_cancel_sentences
+    id: cancel_reminder
+  - trigger: conversation
+    command: !input task_create_sentences
+    id: create_task
+  - trigger: conversation
+    command: !input task_query_sentences
+    id: query_task
+  - trigger: conversation
+    command: !input task_complete_sentences
+    id: complete_task
+  - trigger: conversation
+    command: !input task_delete_sentences
+    id: delete_task
+  - trigger: time_pattern
+    minutes: "/1"
+    id: scan
+  - trigger: homeassistant
+    event: start
+    id: scan
+variables:
+  reminder_list: !input reminder_list
+  task_list: !input task_list
+  reminder_answers: !input reminder_answers
+  reminder_controls: !input reminder_controls
+  morning_hour: !input morning_hour
+  afternoon_hour: !input afternoon_hour
+  evening_hour: !input evening_hour
+  night_hour: !input night_hour
+  announce_satellites: !input announce_satellites
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: scan
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ states(reminder_list) in ['unknown', 'unavailable'] }}"
+            then:
+              - stop: Reminder list unavailable
+          - alias: Fire due reminders
+            action: todo.get_items
+            target:
+              entity_id: !input reminder_list
+            data:
+              status: needs_action
+            response_variable: scan_response
+          - variables:
+              scan_items: >-
+                {{ ((scan_response | default({}, true)).get(reminder_list) or {}).get('items') or [] }}
+              due_now: >-
+                {% set ns = namespace(items=[]) %}
+                {% for item in scan_items %}
+                  {% set desc = item.description | default('', true) | string %}
+                  {% set pending = 'pending=' in desc %}
+                  {% set fired = desc is search('(?:^|;)fired=') %}
+                  {% set task = 'kind=task' in desc %}
+                  {% set due = as_local(as_datetime(item.due)) if item.due is defined and item.due else none %}
+                  {% if not task and not pending and not fired and due is not none and due <= now() %}
+                    {% set ns.items = ns.items + [item] %}
+                  {% endif %}
+                  {% if pending and not task %}
+                    {% set asked = desc | regex_findall('asked=([0-9T:\\-]+)') %}
+                    {% set asked_at = as_local(as_datetime(asked[0])) if asked else none %}
+                    {% if asked_at is none or (now() - asked_at).total_seconds() > 300 %}
+                      {% set ns.items = ns.items + [dict(item, expire_pending=true)] %}
+                    {% endif %}
+                  {% endif %}
+                {% endfor %}
+                {{ ns.items }}
+          - repeat:
+              for_each: "{{ due_now }}"
+              sequence:
+                - variables:
+                    item: "{{ repeat.item }}"
+                    desc: "{{ item.description | default('', true) | string }}"
+                    repeat_rule: >-
+                      {% set found = desc | regex_findall('repeat=([a-z]+)') %}
+                      {{ found[0] if found else '' }}
+                    month_day: >-
+                      {% set found = desc | regex_findall('day=([0-9]+)') %}
+                      {{ found[0] | int if found else (as_datetime(item.due).day if item.due is defined and item.due else 1) }}
+                    due_iso: "{{ as_datetime(item.due).isoformat() if item.due is defined and item.due else '' }}"
+                - if:
+                    - condition: template
+                      value_template: "{{ item.expire_pending | default(false) }}"
+                  then:
+                    - action: todo.remove_item
+                      target:
+                        entity_id: !input reminder_list
+                      data:
+                        item: "{{ item.uid | default(item.summary) }}"
+                  else:
+                    - action: persistent_notification.create
+                      data:
+                        title: Reminder
+                        message: "{{ item.summary }}"
+                        notification_id: "voice_reminder_{{ item.uid | default(item.summary) | slugify }}"
+                    - if:
+                        - condition: template
+                          value_template: "{{ announce_satellites | count > 0 }}"
+                      then:
+                        - action: assist_satellite.announce
+                          target:
+                            entity_id: !input announce_satellites
+                          data:
+                            message: "Reminder. {{ item.summary }}"
+                          continue_on_error: true
+                    - alias: Optional notify actions
+                      choose:
+                        - conditions: "{{ true }}"
+                          sequence: !input notify_actions
+                    - if:
+                        - condition: template
+                          value_template: "{{ repeat_rule != '' }}"
+                      then:
+                        - variables:
+                            next_due: >-
+                              {% set due = as_datetime(item.due) %}
+                              {% set rule = repeat_rule %}
+                              {% set ns = namespace(nxt=due) %}
+                              {% for _ in range(400) %}
+                                {% if ns.nxt <= now() %}
+                                  {% if rule in ['day', 'morning', 'afternoon', 'evening', 'night'] %}
+                                    {% set ns.nxt = ns.nxt + timedelta(days=1) %}
+                                  {% elif rule == 'weekday' %}
+                                    {% set ns.nxt = ns.nxt + timedelta(days=1) %}
+                                    {% for _ in range(7) %}
+                                      {% if ns.nxt.weekday() >= 5 %}
+                                        {% set ns.nxt = ns.nxt + timedelta(days=1) %}
+                                      {% endif %}
+                                    {% endfor %}
+                                  {% elif rule == 'week' %}
+                                    {% set ns.nxt = ns.nxt + timedelta(days=7) %}
+                                  {% elif rule == 'month' %}
+                                    {% set month = ns.nxt.month + 1 %}
+                                    {% set year = ns.nxt.year + (1 if month == 13 else 0) %}
+                                    {% set month = 1 if month == 13 else month %}
+                                    {% set first = ns.nxt.replace(year=year, month=month, day=1, hour=due.hour, minute=due.minute, second=0, microsecond=0) %}
+                                    {% set candidate = first + timedelta(days=month_day | int - 1) %}
+                                    {% if candidate.month != month %}
+                                      {% set candidate = (first + timedelta(days=32)).replace(day=1) - timedelta(days=1) %}
+                                      {% set candidate = candidate.replace(hour=due.hour, minute=due.minute, second=0, microsecond=0) %}
+                                    {% endif %}
+                                    {% set ns.nxt = candidate %}
+                                  {% else %}
+                                    {% set ns.nxt = ns.nxt + timedelta(days=7) %}
+                                  {% endif %}
+                                {% endif %}
+                              {% endfor %}
+                              {{ ns.nxt.strftime('%Y-%m-%d %H:%M:%S') }}
+                        - action: todo.update_item
+                          target:
+                            entity_id: !input reminder_list
+                          data:
+                            item: "{{ item.uid | default(item.summary) }}"
+                            description: >-
+                              {% set kept = desc | regex_findall('series=([0-9T:\\-+]+)') %}
+                              {% set series = kept[0] if kept else due_iso %}
+                              {{ 'repeat=' ~ repeat_rule ~ (';day=' ~ month_day if repeat_rule == 'month' else '') ~ ';series=' ~ series ~ ';fired=' ~ due_iso }}
+                      else:
+                        - action: todo.update_item
+                          target:
+                            entity_id: !input reminder_list
+                          data:
+                            item: "{{ item.uid | default(item.summary) }}"
+                            description: "{{ 'fired=' ~ due_iso }}"
+      - conditions:
+          - condition: template
+            value_template: "{{ trigger.platform == 'conversation' }}"
+        sequence:
+          - variables:
+              kind: "{{ trigger.id }}"
+              utterance: "{{ trigger.sentence | default('', true) | string }}"
+              request: >-
+                {% if trigger.slots.request is defined %}
+                  {{ trigger.slots.request }}
+                {% elif trigger.slots.when is defined %}
+                  {{ trigger.slots.when }}
+                {% elif trigger.slots.item is defined %}
+                  {{ trigger.slots.item }}
+                {% elif trigger.slots.get('items') %}
+                  {{ trigger.slots.get('items') }}
+                {% else %}
+                  {{ '' }}
+                {% endif %}
+              list_id: >-
+                {% if kind in ['create_task', 'query_task', 'complete_task', 'delete_task'] %}
+                  {{ task_list }}
+                {% else %}
+                  {{ reminder_list }}
+                {% endif %}
+              features: "{{ state_attr(list_id, 'supported_features') | int(0) }}"
+              can_datetime: "{{ (features | bitwise_and(32)) != 0 }}"
+              can_date: "{{ (features | bitwise_and(16)) != 0 }}"
+              can_description: "{{ (features | bitwise_and(64)) != 0 }}"
+              satellite: >-
+                {% set ents = device_entities(trigger.device_id) if trigger.device_id else [] %}
+                {% set sats = ents | select('match', 'assist_satellite.') | list %}
+                {{ sats[0] if sats else '' }}
+          - if:
+              - condition: template
+                value_template: "{{ not list_id or states(list_id) in ['unknown', 'unavailable'] }}"
+            then:
+              - set_conversation_response: That list is unavailable.
+              - stop: List unavailable
+          - action: todo.get_items
+            target:
+              entity_id: "{{ list_id }}"
+            response_variable: list_response
+          - variables:
+              items: >-
+                {{ ((list_response | default({}, true)).get(list_id) or {}).get('items') or [] }}
+              open_items: >-
+                {{ items | selectattr('status', 'eq', 'needs_action') | list }}
+              reminder_items: >-
+                {% set ns = namespace(rows=[]) %}
+                {% for item in open_items %}
+                  {% set desc = item.description | default('', true) | string %}
+                  {% if 'kind=task' not in desc %}
+                    {% set ns.rows = ns.rows + [item] %}
+                  {% endif %}
+                {% endfor %}
+                {{ ns.rows }}
+              task_items: >-
+                {% set ns = namespace(rows=[]) %}
+                {% for item in open_items %}
+                  {% set desc = item.description | default('', true) | string %}
+                  {% if reminder_list != task_list or 'kind=task' in desc %}
+                    {% set ns.rows = ns.rows + [item] %}
+                  {% endif %}
+                {% endfor %}
+                {{ ns.rows }}
+              pending_item: >-
+                {% set ns = namespace(found=none) %}
+                {% for item in reminder_items %}
+                  {% set desc = item.description | default('', true) | string %}
+                  {% if 'pending=time' in desc and ns.found is none %}
+                    {% set ns.found = item %}
+                  {% endif %}
+                {% endfor %}
+                {{ ns.found }}
+          - choose:
+              - conditions: "{{ kind == 'query_reminder' }}"
+                sequence:
+                  - variables:
+                      spoken: >-
+                        {% set ns = namespace(rows=[]) %}
+                        {% set day = 'tomorrow' if 'tomorrow' in utterance else ('today' if 'today' in utterance else '') %}
+                        {% for item in reminder_items %}
+                          {% set desc = item.description | default('', true) | string %}
+                          {% if 'fired=' not in desc and ('pending=' not in desc or day == '') %}
+                            {% set due = as_datetime(item.due) if item.due is defined and item.due else none %}
+                            {% set keep = true %}
+                            {% if day == 'today' and (due is none or due.date() != now().date()) %}
+                              {% set keep = false %}
+                            {% endif %}
+                            {% if day == 'tomorrow' and (due is none or due.date() != (now() + timedelta(days=1)).date()) %}
+                              {% set keep = false %}
+                            {% endif %}
+                            {% if keep %}
+                              {% if due %}
+                                {% set when = due.strftime('%H:%M') %}
+                                {% if due.date() == now().date() %}
+                                  {% set label = 'today at ' ~ when %}
+                                {% elif due.date() == (now() + timedelta(days=1)).date() %}
+                                  {% set label = 'tomorrow at ' ~ when %}
+                                {% else %}
+                                  {% set label = due.strftime('%A') ~ ' at ' ~ when %}
+                                {% endif %}
+                                {% set ns.rows = ns.rows + [{'due': due.isoformat(), 'text': item.summary ~ ', ' ~ label}] %}
+                              {% elif 'pending=title' in desc %}
+                                {% set ns.rows = ns.rows + [{'due': due.isoformat() if due else '9998', 'text': 'a reminder waiting for a title'}] %}
+                              {% elif 'pending=time' in desc %}
+                                {% set ns.rows = ns.rows + [{'due': '9998', 'text': item.summary ~ ', waiting for a time'}] %}
+                              {% else %}
+                                {% set ns.rows = ns.rows + [{'due': '9999', 'text': item.summary}] %}
+                              {% endif %}
+                            {% endif %}
+                          {% endif %}
+                        {% endfor %}
+                        {% set ordered = ns.rows | sort(attribute='due') | map(attribute='text') | list %}
+                        {% if ordered | count == 0 %}
+                          {{ 'You have no reminders' ~ (' ' ~ day if day else '') ~ '.' }}
+                        {% elif 'next reminder' in utterance %}
+                          {{ 'Your next reminder is ' ~ ordered[0] ~ '.' }}
+                        {% elif ordered | count == 1 %}
+                          {{ 'You have 1 reminder: ' ~ ordered[0] ~ '.' }}
+                        {% else %}
+                          {{ 'You have ' ~ (ordered | count) ~ ' reminders: ' ~ (ordered | join('; ')) ~ '.' }}
+                        {% endif %}
+                  - set_conversation_response: "{{ spoken }}"
+              - conditions: "{{ kind == 'query_task' }}"
+                sequence:
+                  - variables:
+                      spoken: >-
+                        {% set rows = task_items | map(attribute='summary') | list %}
+                        {% if rows | count == 0 %}
+                          You have no tasks.
+                        {% elif rows | count == 1 %}
+                          You have 1 task: {{ rows[0] }}.
+                        {% else %}
+                          You have {{ rows | count }} tasks: {{ rows | join(', ') }}.
+                        {% endif %}
+                  - set_conversation_response: "{{ spoken }}"
+              - conditions: "{{ kind == 'cancel_reminder' }}"
+                sequence:
+                  - variables:
+                      cancel_all: "{{ ' all ' in (' ' ~ utterance ~ ' ') }}"
+                      query: "{{ request | lower | regex_replace('^(to|about|for) +', '') | trim }}"
+                      matches: >-
+                        {% set ns = namespace(exact=[], partial=[]) %}
+                        {% for item in reminder_items %}
+                          {% set summary = item.summary | lower %}
+                          {% if summary == query %}
+                            {% set ns.exact = ns.exact + [item] %}
+                          {% elif query and (query in summary or summary in query) %}
+                            {% set ns.partial = ns.partial + [item] %}
+                          {% endif %}
+                        {% endfor %}
+                        {{ ns.exact if ns.exact else ns.partial }}
+                  - if:
+                      - condition: template
+                        value_template: "{{ cancel_all }}"
+                    then:
+                      - repeat:
+                          for_each: "{{ reminder_items }}"
+                          sequence:
+                            - action: todo.remove_item
+                              target:
+                                entity_id: "{{ list_id }}"
+                              data:
+                                item: "{{ repeat.item.uid | default(repeat.item.summary) }}"
+                      - set_conversation_response: "{{ 'I deleted ' ~ (reminder_items | count) ~ ' reminders.' if reminder_items else 'You have no reminders.' }}"
+                    else:
+                      - if:
+                          - condition: template
+                            value_template: "{{ matches | count == 1 }}"
+                        then:
+                          - action: todo.remove_item
+                            target:
+                              entity_id: "{{ list_id }}"
+                            data:
+                              item: "{{ matches[0].uid | default(matches[0].summary) }}"
+                          - set_conversation_response: "I cancelled the reminder to {{ matches[0].summary }}."
+                        else:
+                          - set_conversation_response: >-
+                              {{ 'I found more than one reminder matching ' ~ query ~ '.' if matches | count > 1 else 'I cannot find a reminder to ' ~ query ~ '.' }}
+              - conditions: "{{ kind in ['complete_task', 'delete_task'] }}"
+                sequence:
+                  - variables:
+                      delete_all: "{{ kind == 'delete_task' and ' all ' in (' ' ~ utterance ~ ' ') }}"
+                      query: "{{ request | lower | trim }}"
+                      matches: >-
+                        {% set match_items = task_items %}
+                        {% set ns = namespace(exact=[], partial=[]) %}
+                        {% for item in match_items %}
+                          {% set summary = item.summary | lower %}
+                          {% if summary == query %}
+                            {% set ns.exact = ns.exact + [item] %}
+                          {% elif query and (query in summary or summary in query) %}
+                            {% set ns.partial = ns.partial + [item] %}
+                          {% endif %}
+                        {% endfor %}
+                        {{ ns.exact if ns.exact else ns.partial }}
+                  - if:
+                      - condition: template
+                        value_template: "{{ delete_all }}"
+                    then:
+                      - repeat:
+                          for_each: "{{ task_items }}"
+                          sequence:
+                            - action: todo.remove_item
+                              target:
+                                entity_id: "{{ list_id }}"
+                              data:
+                                item: "{{ repeat.item.uid | default(repeat.item.summary) }}"
+                      - set_conversation_response: "{{ 'I deleted ' ~ (task_items | count) ~ ' tasks.' if task_items else 'You have no tasks.' }}"
+                    else:
+                      - if:
+                          - condition: template
+                            value_template: "{{ matches | count == 1 }}"
+                        then:
+                          - if:
+                              - condition: template
+                                value_template: "{{ kind == 'delete_task' }}"
+                            then:
+                              - action: todo.remove_item
+                                target:
+                                  entity_id: "{{ list_id }}"
+                                data:
+                                  item: "{{ matches[0].uid | default(matches[0].summary) }}"
+                              - set_conversation_response: "I deleted {{ matches[0].summary }}."
+                            else:
+                              - action: todo.update_item
+                                target:
+                                  entity_id: "{{ list_id }}"
+                                data:
+                                  item: "{{ matches[0].uid | default(matches[0].summary) }}"
+                                  status: completed
+                              - set_conversation_response: >-
+                                  Completed {{ matches[0].summary }}.
+                        else:
+                          - set_conversation_response: >-
+                              {{ 'I found more than one match for ' ~ query ~ '.' if matches | count > 1 else 'I cannot find ' ~ query ~ '.' }}
+              - conditions: "{{ kind in ['create_reminder', 'create_task'] }}"
+                sequence:
+                  - variables:
+                      follow_text: "{{ request }}"
+                      parsed: &reminder_parser >-
+                        {% macro parse_spoken(spoken) %}
+                        {% set morning = morning_hour | int %}
+                        {% set afternoon = afternoon_hour | int %}
+                        {% set evening = evening_hour | int %}
+                        {% set night = night_hour | int %}
+                        {% set raw = spoken | default('', true) | string %}
+                        {% set t = raw | lower | trim %}
+                        {% set t = t | replace("'", "") | replace("?", " ") | replace("!", " ") | replace(",", " ") | replace(".", " ") %}
+                        {% set t = t | regex_replace(" +", " ") | trim %}
+                        {% set t = t | regex_replace("\\ba m\\b", "am") | regex_replace("\\bp m\\b", "pm") | replace("o clock", "oclock") %}
+                        {% set ones = {"zero":0,"oh":0,"a":1,"an":1,"one":1,"two":2,"three":3,"four":4,"five":5,"six":6,"seven":7,"eight":8,"nine":9,"ten":10,"eleven":11,"twelve":12,"thirteen":13,"fourteen":14,"fifteen":15,"sixteen":16,"seventeen":17,"eighteen":18,"nineteen":19,"twenty":20,"thirty":30,"forty":40,"fifty":50} %}
+                        {% set weekdays = {"monday":0,"tuesday":1,"wednesday":2,"thursday":3,"friday":4,"saturday":5,"sunday":6} %}
+                        {% set padded = " " ~ t ~ " " %}
+                        {% set location = (" when i get " in padded) or (" when i arrive " in padded) or (" when i leave " in padded) or (" when im at " in padded) or (" when i am at " in padded) %}
+                        {% set ns = namespace(text=t, repeat="", when=none, day=now().replace(hour=0, minute=0, second=0, microsecond=0), explicit_date=false, named_day=false, bad_time=false, daypart="", clock_hour=none, clock_minute=0, clock_ampm="") %}
+                        {% set rm = ns.text | regex_findall("every (day|morning|afternoon|evening|night|weekday|week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)") %}
+                        {% if rm %}
+                          {% set ns.repeat = rm[0] %}
+                          {% set ns.text = ns.text | regex_replace("every (day|morning|afternoon|evening|night|weekday|week|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)", " ") %}
+                        {% elif " daily " in (" " ~ ns.text ~ " ") %}
+                          {% set ns.repeat = "day" %}
+                          {% set ns.text = ns.text | replace("daily", " ") %}
+                        {% elif " weekdays " in (" " ~ ns.text ~ " ") %}
+                          {% set ns.repeat = "weekday" %}
+                          {% set ns.text = ns.text | replace("weekdays", " ") %}
+                        {% endif %}
+                        {% set rel = ns.text | regex_findall("in (\\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty)(?: (one|two|three|four|five|six|seven|eight|nine))? (second|minute|hour|day|week)s?") %}
+                        {% if rel %}
+                          {% set token = rel[0][0] if rel[0] is sequence and rel[0] is not string else rel[0] %}
+                          {% set extra = rel[0][1] if rel[0] is sequence and rel[0] is not string else "" %}
+                          {% set unit = rel[0][2] if rel[0] is sequence and rel[0] is not string else "" %}
+                          {% set n = (token | int(ones.get(token, 0))) + (ones.get(extra, 0) if extra else 0) %}
+                          {% if unit == "second" %}{% set ns.when = now() + timedelta(seconds=n) %}
+                          {% elif unit == "minute" %}{% set ns.when = now() + timedelta(minutes=n) %}
+                          {% elif unit == "hour" %}{% set ns.when = now() + timedelta(hours=n) %}
+                          {% elif unit == "day" %}
+                            {% set ns.day = ns.day + timedelta(days=n) %}
+                            {% set ns.explicit_date = true %}
+                          {% elif unit == "week" %}
+                            {% set ns.day = ns.day + timedelta(weeks=n) %}
+                            {% set ns.explicit_date = true %}
+                          {% endif %}
+                          {% set ns.text = ns.text | regex_replace("in (\\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty)(?: (one|two|three|four|five|six|seven|eight|nine))? (second|minute|hour|day|week)s?", " ") %}
+                        {% elif " in half an hour " in (" " ~ ns.text ~ " ") %}
+                          {% set ns.when = now() + timedelta(minutes=30) %}
+                          {% set ns.text = ns.text | replace("in half an hour", " ") %}
+                        {% elif " in an hour " in (" " ~ ns.text ~ " ") %}
+                          {% set ns.when = now() + timedelta(hours=1) %}
+                          {% set ns.text = ns.text | replace("in an hour", " ") %}
+                        {% elif " in a minute " in (" " ~ ns.text ~ " ") %}
+                          {% set ns.when = now() + timedelta(minutes=1) %}
+                          {% set ns.text = ns.text | replace("in a minute", " ") %}
+                        {% endif %}
+                        {% if " day after tomorrow " in (" " ~ ns.text ~ " ") %}
+                          {% set ns.day = ns.day + timedelta(days=2) %}
+                          {% set ns.explicit_date = true %}
+                          {% set ns.text = ns.text | replace("day after tomorrow", " ") %}
+                        {% elif " tomorrow " in (" " ~ ns.text ~ " ") %}
+                          {% set ns.day = ns.day + timedelta(days=1) %}
+                          {% set ns.explicit_date = true %}
+                          {% set ns.text = ns.text | replace("tomorrow", " ") %}
+                        {% elif " tonight " in (" " ~ ns.text ~ " ") %}
+                          {% set ns.daypart = "night" %}
+                          {% set ns.explicit_date = true %}
+                          {% set ns.text = ns.text | replace("tonight", " ") %}
+                        {% elif " today " in (" " ~ ns.text ~ " ") %}
+                          {% set ns.explicit_date = true %}
+                          {% set ns.text = ns.text | replace("today", " ") %}
+                        {% endif %}
+                        {% set months = {"january":1,"february":2,"march":3,"april":4,"may":5,"june":6,"july":7,"august":8,"september":9,"october":10,"november":11,"december":12} %}
+                        {% set md = ns.text | regex_findall("(?:on )?(\\d{1,2}|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|twenty first|twenty second|twenty third|twenty fourth|twenty fifth|twenty sixth|twenty seventh|twenty eighth|twenty ninth|thirtieth|thirty first) (?:of )?(january|february|march|april|may|june|july|august|september|october|november|december)") %}
+                        {% set dm = ns.text | regex_findall("(january|february|march|april|may|june|july|august|september|october|november|december) (\\d{1,2}|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|twenty first|twenty second|twenty third|twenty fourth|twenty fifth|twenty sixth|twenty seventh|twenty eighth|twenty ninth|thirtieth|thirty first)") %}
+                        {% if (md or dm) and ns.when is none and not ns.explicit_date %}
+                          {% set daytok = (md[0][0] if md else dm[0][1]) %}
+                          {% set monthname = (md[0][1] if md else dm[0][0]) %}
+                          {% set ordinals = {"first":1,"second":2,"third":3,"fourth":4,"fifth":5,"sixth":6,"seventh":7,"eighth":8,"ninth":9,"tenth":10,"eleventh":11,"twelfth":12,"thirteenth":13,"fourteenth":14,"fifteenth":15,"sixteenth":16,"seventeenth":17,"eighteenth":18,"nineteenth":19,"twentieth":20,"twenty first":21,"twenty second":22,"twenty third":23,"twenty fourth":24,"twenty fifth":25,"twenty sixth":26,"twenty seventh":27,"twenty eighth":28,"twenty ninth":29,"thirtieth":30,"thirty first":31} %}
+                          {% set daynum = daytok | int(ordinals.get(daytok, 0)) %}
+                          {% set monthnum = months[monthname] %}
+                          {% if daynum >= 1 and daynum <= 31 %}
+                            {% set year = now().year %}
+                            {% set candday = now().replace(year=year, month=monthnum, day=1, hour=0, minute=0, second=0, microsecond=0) + timedelta(days=daynum - 1) %}
+                            {% if candday.month != monthnum %}
+                              {% set ns.bad_time = true %}
+                            {% else %}
+                              {% if candday.date() < now().date() %}
+                                {% set candday = candday.replace(year=year + 1) %}
+                              {% endif %}
+                              {% set ns.day = candday %}
+                              {% set ns.explicit_date = true %}
+                              {% set ns.text = ns.text | regex_replace("(?:on )?(?:\\d{1,2}|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|twenty first|twenty second|twenty third|twenty fourth|twenty fifth|twenty sixth|twenty seventh|twenty eighth|twenty ninth|thirtieth|thirty first) (?:of )?(?:january|february|march|april|may|june|july|august|september|october|november|december)", " ") %}
+                              {% set ns.text = ns.text | regex_replace("(?:january|february|march|april|may|june|july|august|september|october|november|december) (?:\\d{1,2}|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|twenty first|twenty second|twenty third|twenty fourth|twenty fifth|twenty sixth|twenty seventh|twenty eighth|twenty ninth|thirtieth|thirty first)", " ") %}
+                            {% endif %}
+                          {% endif %}
+                        {% endif %}
+                        {% set wd = ns.text | regex_findall("(?:(next|this|on) )?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)") %}
+                        {% if wd and ns.when is none and not ns.explicit_date %}
+                          {% set prefix = wd[0][0] if wd[0] is sequence and wd[0] is not string else "" %}
+                          {% set dayname = wd[0][1] if wd[0] is sequence and wd[0] is not string else wd[0] %}
+                          {% set tail = ns.text.split(dayname, 1)[1] | trim if dayname in ns.text else "" %}
+                          {% set tail_rest = tail | regex_replace("\\b(at|on|morning|afternoon|evening|night|am|pm|oclock|noon|midnight|half|quarter|past|to|\\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\\b", " ") | regex_replace("[^a-z]+", " ") | trim %}
+                          {% if prefix or tail_rest == "" %}
+                            {% set target = weekdays[dayname] %}
+                            {% set delta = (target - now().weekday()) % 7 %}
+                            {% if prefix == "next" and delta == 0 %}
+                              {% set delta = 7 %}
+                            {% endif %}
+                            {% set ns.day = now().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=delta) %}
+                            {% set ns.explicit_date = true %}
+                            {% set ns.named_day = true %}
+                            {% set ns.text = ns.text | regex_replace("(?:(next|this|on) )?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)", " ", 1) %}
+                          {% endif %}
+                        {% endif %}
+                        {% if ns.repeat in ["monday","tuesday","wednesday","thursday","friday","saturday","sunday"] and not ns.explicit_date %}
+                          {% set target = weekdays[ns.repeat] %}
+                          {% set delta = (target - now().weekday()) % 7 %}
+                          {% set ns.day = now().replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=delta) %}
+                          {% set ns.explicit_date = true %}
+                          {% set ns.named_day = true %}
+                        {% endif %}
+                        {% for part in ["morning", "afternoon", "evening", "night"] %}
+                          {% set cue = (" in the " ~ part ~ " ") in (" " ~ ns.text ~ " ") or (" this " ~ part ~ " ") in (" " ~ ns.text ~ " ") %}
+                          {% set tail = ns.text.split(part, 1)[1] | trim if part in ns.text else "missing" %}
+                          {% set tail_rest = tail | regex_replace("\\b(at|on|am|pm|oclock|noon|midnight|half|quarter|past|to|\\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\\b", " ") | regex_replace("[^a-z]+", " ") | trim %}
+                          {% set head = ns.text.split(part, 1)[0] | trim if part in ns.text else "missing" %}
+                          {% if ns.daypart == "" and (cue or (part in ns.text and tail_rest == "") or (ns.explicit_date and head in ["", "to", "for", "at"])) %}
+                            {% set ns.daypart = part %}
+                            {% set ns.text = ns.text | replace("in the " ~ part, " ") | replace("this " ~ part, " ") | replace(part, " ") %}
+                          {% endif %}
+                        {% endfor %}
+                        {% if ns.when is none %}
+                          {% set hp = ns.text | regex_findall("(?:at )?half past (\\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?: (am|pm))?") %}
+                          {% set qp = ns.text | regex_findall("(?:at )?quarter past (\\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?: (am|pm))?") %}
+                          {% set qt = ns.text | regex_findall("(?:at )?quarter to (\\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?: (am|pm))?") %}
+                          {% if hp %}
+                            {% set hourtok = hp[0][0] if hp[0] is sequence and hp[0] is not string else hp[0] %}
+                            {% set ns.clock_hour = hourtok | int(ones.get(hourtok, 0)) %}
+                            {% set ns.clock_minute = 30 %}
+                            {% set ns.clock_ampm = hp[0][1] if hp[0] is sequence and hp[0] is not string else "" %}
+                            {% set ns.text = ns.text | regex_replace("(?:at )?half past (\\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?: (am|pm))?", " ") %}
+                          {% elif qp %}
+                            {% set hourtok = qp[0][0] if qp[0] is sequence and qp[0] is not string else qp[0] %}
+                            {% set ns.clock_hour = hourtok | int(ones.get(hourtok, 0)) %}
+                            {% set ns.clock_minute = 15 %}
+                            {% set ns.clock_ampm = qp[0][1] if qp[0] is sequence and qp[0] is not string else "" %}
+                            {% set ns.text = ns.text | regex_replace("(?:at )?quarter past (\\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?: (am|pm))?", " ") %}
+                          {% elif qt %}
+                            {% set hourtok = qt[0][0] if qt[0] is sequence and qt[0] is not string else qt[0] %}
+                            {% set hour = hourtok | int(ones.get(hourtok, 0)) %}
+                            {% set ns.clock_hour = 12 if hour == 1 else hour - 1 %}
+                            {% set ns.clock_minute = 45 %}
+                            {% set ns.clock_ampm = qt[0][1] if qt[0] is sequence and qt[0] is not string else "" %}
+                            {% set ns.text = ns.text | regex_replace("(?:at )?quarter to (\\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?: (am|pm))?", " ") %}
+                          {% elif " noon " in (" " ~ ns.text ~ " ") or " midday " in (" " ~ ns.text ~ " ") %}
+                            {% set ns.clock_hour = 12 %}
+                            {% set ns.clock_minute = 0 %}
+                            {% set ns.clock_ampm = "pm" %}
+                            {% set ns.text = ns.text | replace("noon", " ") | replace("midday", " ") %}
+                          {% elif " midnight " in (" " ~ ns.text ~ " ") %}
+                            {% set ns.clock_hour = 0 %}
+                            {% set ns.clock_minute = 0 %}
+                            {% set ns.clock_ampm = "am" %}
+                            {% set ns.text = ns.text | replace("midnight", " ") %}
+                          {% else %}
+                            {% set ck = ns.text | regex_findall("(?<![A-Za-z0-9])(?:(at) )?(\\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?::(\\d{2}))?(?: ?(am|pm))?(?: (oclock))?(?![A-Za-z0-9])") %}
+                            {% set pick = namespace(found=false, at="", token="", minute="", ampm="", oclock="") %}
+                            {% for hit in ck %}
+                              {% set at_tok = hit[0] if hit is sequence and hit is not string else "" %}
+                              {% set token = hit[1] if hit is sequence and hit is not string else hit %}
+                              {% set minute_tok = hit[2] if hit is sequence and hit is not string else "" %}
+                              {% set ampm_tok = hit[3] if hit is sequence and hit is not string else "" %}
+                              {% set oclock_tok = hit[4] if hit is sequence and hit is not string else "" %}
+                              {% set time_only = (ns.text | trim) in [token, "at " ~ token, token ~ " " ~ ampm_tok, "at " ~ token ~ " " ~ ampm_tok, token ~ ampm_tok, "at " ~ token ~ ampm_tok, token ~ " oclock", "at " ~ token ~ " oclock", token ~ ":" ~ minute_tok, "at " ~ token ~ ":" ~ minute_tok, token ~ ":" ~ minute_tok ~ " " ~ ampm_tok, "at " ~ token ~ ":" ~ minute_tok ~ " " ~ ampm_tok] %}
+                              {% if at_tok or ampm_tok or minute_tok or oclock_tok or time_only %}
+                                {% set pick.found = true %}
+                                {% set pick.at = at_tok %}
+                                {% set pick.token = token %}
+                                {% set pick.minute = minute_tok %}
+                                {% set pick.ampm = ampm_tok %}
+                                {% set pick.oclock = oclock_tok %}
+                              {% endif %}
+                            {% endfor %}
+                            {% if pick.found %}
+                              {% set hour = pick.token | int(ones.get(pick.token, 0)) %}
+                              {% set minute = pick.minute | int(0) %}
+                              {% if minute > 59 or hour > 23 or (pick.ampm and (hour < 1 or hour > 12)) %}
+                                {% set ns.bad_time = true %}
+                              {% else %}
+                                {% set ns.clock_hour = hour %}
+                                {% set ns.clock_minute = minute %}
+                                {% set ns.clock_ampm = pick.ampm %}
+                                {% set phrase = pick.token %}
+                                {% if pick.minute %}{% set phrase = phrase ~ ":" ~ pick.minute %}{% endif %}
+                                {% if pick.ampm %}{% set phrase = phrase ~ (" " if (phrase ~ " " ~ pick.ampm) in ns.text else "") ~ pick.ampm %}{% endif %}
+                                {% if pick.oclock %}{% set phrase = phrase ~ " oclock" %}{% endif %}
+                                {% if pick.at %}{% set phrase = "at " ~ phrase %}{% endif %}
+                                {% set ns.text = ns.text | replace(phrase, " ", 1) %}
+                              {% endif %}
+                            {% endif %}
+                          {% endif %}
+                          {% if ns.clock_hour is not none %}
+                            {% set hour = ns.clock_hour | int %}
+                            {% set minute = ns.clock_minute | int %}
+                            {% set ampm = ns.clock_ampm %}
+                            {% if ampm == "" and ns.daypart in ["afternoon", "evening", "night"] and hour < 12 %}
+                              {% set ampm = "pm" %}
+                            {% endif %}
+                            {% if ampm == "" and ns.daypart == "morning" and hour < 12 %}
+                              {% set ampm = "am" %}
+                            {% endif %}
+                            {% set ns2 = namespace(chosen=none) %}
+                            {% if ampm == "am" %}
+                              {% set hour24 = 0 if hour == 12 else hour %}
+                              {% set cand = ns.day.replace(hour=hour24, minute=minute) %}
+                              {% if cand <= now() and ns.day.date() == now().date() %}{% set cand = cand + timedelta(days=7 if ns.named_day else 1) %}{% endif %}
+                              {% set ns2.chosen = cand %}
+                            {% elif ampm == "pm" %}
+                              {% set hour24 = hour if hour == 12 else hour + 12 %}
+                              {% set cand = ns.day.replace(hour=hour24, minute=minute) %}
+                              {% if cand <= now() and ns.day.date() == now().date() %}{% set cand = cand + timedelta(days=7 if ns.named_day else 1) %}{% endif %}
+                              {% set ns2.chosen = cand %}
+                            {% elif hour > 12 %}
+                              {% set cand = ns.day.replace(hour=hour, minute=minute) %}
+                              {% if cand <= now() and ns.day.date() == now().date() %}{% set cand = cand + timedelta(days=7 if ns.named_day else 1) %}{% endif %}
+                              {% set ns2.chosen = cand %}
+                            {% else %}
+                              {% set hours = [0, 12] if hour == 12 else [hour, hour + 12] %}
+                              {% set opts = namespace(rows=[]) %}
+                              {% for h in hours %}
+                                {% set cand = ns.day.replace(hour=h, minute=minute) %}
+                                {% if cand > now() %}{% set opts.rows = opts.rows + [cand] %}{% endif %}
+                              {% endfor %}
+                              {% if opts.rows %}
+                                {% set ns2.chosen = opts.rows | min %}
+                              {% else %}
+                                {% set hour24 = 0 if hour == 12 else hour %}
+                                {% set ns2.chosen = (ns.day + timedelta(days=7 if ns.named_day else 1)).replace(hour=hour24, minute=minute) %}
+                              {% endif %}
+                            {% endif %}
+                            {% set ns.when = ns2.chosen %}
+                          {% elif not ns.bad_time and (ns.daypart or ns.explicit_date or ns.repeat) %}
+                            {% set hour = morning %}
+                            {% if ns.daypart == "afternoon" or ns.repeat == "afternoon" %}{% set hour = afternoon %}
+                            {% elif ns.daypart == "evening" or ns.repeat == "evening" %}{% set hour = evening %}
+                            {% elif ns.daypart == "night" or ns.repeat == "night" %}{% set hour = night %}
+                            {% endif %}
+                            {% set cand = ns.day.replace(hour=hour, minute=0) %}
+                            {% if ns.repeat == "month" %}
+                              {% if cand <= now() %}
+                                {% set month = cand.month + 1 %}
+                                {% set year = cand.year + (1 if month == 13 else 0) %}
+                                {% set month = 1 if month == 13 else month %}
+                                {% set first = cand.replace(year=year, month=month, day=1, hour=hour, minute=0) %}
+                                {% set cand = first + timedelta(days=now().day - 1) %}
+                                {% if cand.month != month %}
+                                  {% set cand = (first + timedelta(days=32)).replace(day=1) - timedelta(days=1) %}
+                                  {% set cand = cand.replace(hour=hour, minute=0) %}
+                                {% endif %}
+                              {% endif %}
+                            {% elif cand <= now() %}
+                              {% set cand = cand + timedelta(days=1) %}
+                            {% endif %}
+                            {% if ns.repeat in ["monday","tuesday","wednesday","thursday","friday","saturday","sunday"] %}
+                              {% set target = weekdays[ns.repeat] %}
+                              {% set delta = (target - cand.weekday()) % 7 %}
+                              {% set cand = cand + timedelta(days=delta) %}
+                              {% if cand <= now() %}{% set cand = cand + timedelta(days=7) %}{% endif %}
+                            {% endif %}
+                            {% if ns.repeat == "weekday" %}
+                              {% for _ in range(7) %}
+                                {% if cand.weekday() >= 5 or cand <= now() %}
+                                  {% set cand = cand + timedelta(days=1) %}
+                                {% endif %}
+                              {% endfor %}
+                            {% endif %}
+                            {% set ns.when = cand %}
+                          {% endif %}
+                        {% endif %}
+                        {% if ns.when and ns.repeat == "month" %}
+                          {% set hour = ns.when.hour %}
+                          {% set minute = ns.when.minute %}
+                          {% set cand = now().replace(hour=hour, minute=minute, second=0, microsecond=0) %}
+                          {% if cand <= now() %}
+                            {% set month = cand.month + 1 %}
+                            {% set year = cand.year + (1 if month == 13 else 0) %}
+                            {% set month = 1 if month == 13 else month %}
+                            {% set first = cand.replace(year=year, month=month, day=1) %}
+                            {% set cand = first + timedelta(days=now().day - 1) %}
+                            {% if cand.month != month %}
+                              {% set cand = (first + timedelta(days=32)).replace(day=1) - timedelta(days=1) %}
+                              {% set cand = cand.replace(hour=hour, minute=minute) %}
+                            {% endif %}
+                          {% endif %}
+                          {% set ns.when = cand %}
+                        {% endif %}
+                        {% if ns.when and ns.repeat == "weekday" %}
+                          {% for _ in range(7) %}
+                            {% if ns.when.weekday() >= 5 or ns.when <= now() %}
+                              {% set ns.when = ns.when + timedelta(days=1) %}
+                            {% endif %}
+                          {% endfor %}
+                        {% endif %}
+                        {% set title = ns.text | regex_replace(" +", " ") | trim %}
+                        {% set title = title | regex_replace("^(to|about|that|for) ", "") %}
+                        {% set title = title | regex_replace("^(at|on|for) ", "") %}
+                        {% set title = title | regex_replace(" (at|on|for)$", "") | trim %}
+                        {% if title in ["at", "on", "for", "to"] %}
+                          {% set title = "" %}
+                        {% endif %}
+                        {% if title %}
+                          {% set title = title[0] | upper ~ title[1:] %}
+                        {% endif %}
+                        {{ {
+                          "title": title,
+                          "when": ns.when.isoformat() if ns.when else "",
+                          "repeat": ns.repeat,
+                          "location": location,
+                          "bad_time": ns.bad_time,
+                          "ask_time": ns.when is none and not location,
+                          "ask_title": title == ""
+                        } }}
+                        {% endmacro %}
+                        {{ parse_spoken(follow_text) }}
+                  - if:
+                      - condition: template
+                        value_template: "{{ parsed.location }}"
+                    then:
+                      - set_conversation_response: I can set a timed reminder. I cannot set a reminder for a place.
+                    else:
+                      - if:
+                          - condition: template
+                            value_template: "{{ parsed.bad_time }}"
+                        then:
+                          - set_conversation_response: I did not catch the time. Say the time, for example tomorrow at noon.
+                        else:
+                          - if:
+                              - condition: template
+                                value_template: "{{ kind == 'create_reminder' and (not can_datetime or not can_description) }}"
+                            then:
+                              - set_conversation_response: The reminder list cannot store a time and a description. Choose a Local to-do list.
+                            else:
+                              - variables:
+                                  title: "{{ parsed.title }}"
+                                  asked_title: ""
+                              - if:
+                                - condition: template
+                                  value_template: "{{ title == '' and satellite != '' }}"
+                                then:
+                                  - action: assist_satellite.ask_question
+                                    data:
+                                      entity_id: "{{ satellite }}"
+                                      question: "{{ 'What should I remind you about?' if kind == 'create_reminder' else 'What is the task?' }}"
+                                    response_variable: title_answer
+                                    continue_on_error: true
+                                  - variables:
+                                      follow_text: >-
+                                        {% set said = (title_answer | default({}, true)).sentence | default('', true) | string | trim %}
+                                        {{ (said ~ ' ' ~ request) | trim }}
+                                  - variables:
+                                      parsed: *reminder_parser
+                                      title: "{{ parsed.title }}"
+                                      asked_title: "{{ title }}"
+                              - if:
+                                  - condition: template
+                                    value_template: "{{ title == '' }}"
+                                then:
+                                  - if:
+                                      - condition: template
+                                        value_template: "{{ kind == 'create_reminder' and parsed.when not in ['', none] }}"
+                                    then:
+                                      - repeat:
+                                          for_each: "{{ reminder_items }}"
+                                          sequence:
+                                            - if:
+                                                - condition: template
+                                                  value_template: "{{ 'pending=' in (repeat.item.description | default('', true) | string) }}"
+                                              then:
+                                                - action: todo.remove_item
+                                                  target:
+                                                    entity_id: "{{ reminder_list }}"
+                                                  data:
+                                                    item: "{{ repeat.item.uid | default(repeat.item.summary) }}"
+                                      - action: todo.add_item
+                                        target:
+                                          entity_id: "{{ reminder_list }}"
+                                        data:
+                                          item: Reminder
+                                          due_datetime: "{{ as_datetime(parsed.when).strftime('%Y-%m-%d %H:%M:%S') }}"
+                                          description: >-
+                                            pending=title;asked={{ now().strftime('%Y-%m-%dT%H:%M:%S') }}{% if parsed.repeat %};repeat={{ parsed.repeat }}{% endif %}
+                                      - set_conversation_response: >-
+                                          {% set due = as_datetime(parsed.when) %}
+                                          What should I remind you about {{ due.strftime('%A') }} at {{ due.strftime('%H:%M') }}? Say remind me to, then the reminder.
+                                    else:
+                                      - set_conversation_response: >-
+                                          {% if kind != 'create_reminder' %}
+                                            What is the task?
+                                          {% else %}
+                                            What should I remind you about?
+                                          {% endif %}
+                                else:
+                                  - variables:
+                                      pending_title: >-
+                                        {% set ns = namespace(found=none) %}
+                                        {% for item in reminder_items %}
+                                          {% set desc = item.description | default('', true) | string %}
+                                          {% if 'pending=title' in desc and ns.found is none %}
+                                            {% set ns.found = item %}
+                                          {% endif %}
+                                        {% endfor %}
+                                        {{ ns.found }}
+                                  - variables:
+                                      parsed: >-
+                                        {% if kind == 'create_reminder' and pending_title is not none and parsed.when in ['', none] and pending_title.due is defined and pending_title.due %}
+                                          {% set kept = pending_title.description | default('', true) | string %}
+                                          {% set repeat_found = kept | regex_findall('repeat=([a-z]+)') %}
+                                          {{ dict(parsed, when=as_datetime(pending_title.due).isoformat(), repeat=parsed.repeat or (repeat_found[0] if repeat_found else '')) }}
+                                        {% else %}
+                                          {{ parsed }}
+                                        {% endif %}
+                                  - variables:
+                                      when_iso: "{{ parsed.when }}"
+                                      heard_time: ""
+                                  - if:
+                                      - condition: template
+                                        value_template: "{{ kind == 'create_reminder' and when_iso == '' and satellite != '' }}"
+                                    then:
+                                      - action: assist_satellite.ask_question
+                                        data:
+                                          entity_id: "{{ satellite }}"
+                                          question: "What time should I remind you to {{ title }}?"
+                                        response_variable: time_answer
+                                        continue_on_error: true
+                                      - variables:
+                                          heard_time: "{{ (time_answer | default({}, true)).sentence | default('', true) }}"
+                                          kept_title: "{{ title }}"
+                                          kept_repeat: "{{ parsed.repeat }}"
+                                          follow_text: "{{ (time_answer | default({}, true)).sentence | default('', true) }}"
+                                      - variables:
+                                          parsed: *reminder_parser
+                                      - variables:
+                                          parsed: >-
+                                            {% if parsed.when %}
+                                              {{ dict(parsed, title=kept_title, repeat=parsed.repeat or kept_repeat) }}
+                                            {% else %}
+                                              {{ dict(parsed, title=kept_title, when='', repeat=kept_repeat) }}
+                                            {% endif %}
+                                  - if:
+                                      - condition: template
+                                        value_template: "{{ kind == 'create_reminder' and parsed.when == '' and heard_time != '' }}"
+                                    then:
+                                      - set_conversation_response: "I did not catch the time for {{ title }}. Say the time, for example tomorrow at noon."
+                                      - repeat:
+                                          for_each: "{{ reminder_items }}"
+                                          sequence:
+                                            - if:
+                                                - condition: template
+                                                  value_template: "{{ 'pending=' in (repeat.item.description | default('', true) | string) }}"
+                                              then:
+                                                - action: todo.remove_item
+                                                  target:
+                                                    entity_id: "{{ reminder_list }}"
+                                                  data:
+                                                    item: "{{ repeat.item.uid | default(repeat.item.summary) }}"
+                                      - action: todo.add_item
+                                        target:
+                                          entity_id: "{{ reminder_list }}"
+                                        data:
+                                          item: "{{ title }}"
+                                          description: "pending=time;asked={{ now().strftime('%Y-%m-%dT%H:%M:%S') }}"
+                                    else:
+                                      - variables:
+                                          due_text: "{{ as_datetime(parsed.when).strftime('%Y-%m-%d %H:%M:%S') if parsed.when else '' }}"
+                                          spoken_when: >-
+                                            {% if parsed.when %}
+                                              {% set due = as_datetime(parsed.when) %}
+                                              {% set when = due.strftime('%H:%M') %}
+                                              {% if due.date() == now().date() %}
+                                                today at {{ when }}
+                                              {% elif due.date() == (now() + timedelta(days=1)).date() %}
+                                                tomorrow at {{ when }}
+                                              {% else %}
+                                                {{ due.strftime('%A') }} at {{ when }}
+                                              {% endif %}
+                                            {% else %}
+                                              {{ '' }}
+                                            {% endif %}
+                                          desc: >-
+                                            {% set parts = [] %}
+                                            {% if parsed.repeat %}
+                                              {% set parts = parts + ['repeat=' ~ parsed.repeat] %}
+                                            {% endif %}
+                                            {% if parsed.repeat == 'month' and parsed.when %}
+                                              {% set parts = parts + ['day=' ~ as_datetime(parsed.when).day] %}
+                                            {% endif %}
+                                            {% if kind == 'create_task' and reminder_list == task_list %}
+                                              {% set parts = parts + ['kind=task'] %}
+                                            {% endif %}
+                                            {{ parts | join(';') }}
+                                      - if:
+                                          - condition: template
+                                            value_template: "{{ kind == 'create_reminder' and parsed.when == '' }}"
+                                        then:
+                                          - variables:
+                                              replaced: >-
+                                                {% set ns = namespace(names=[]) %}
+                                                {% for item in reminder_items %}
+                                                  {% if 'pending=' in (item.description | default('', true) | string) %}
+                                                    {% set ns.names = ns.names + [item.summary] %}
+                                                  {% endif %}
+                                                {% endfor %}
+                                                {{ ns.names }}
+                                          - repeat:
+                                              for_each: "{{ reminder_items }}"
+                                              sequence:
+                                                - if:
+                                                    - condition: template
+                                                      value_template: "{{ 'pending=' in (repeat.item.description | default('', true) | string) }}"
+                                                  then:
+                                                    - action: todo.remove_item
+                                                      target:
+                                                        entity_id: "{{ reminder_list }}"
+                                                      data:
+                                                        item: "{{ repeat.item.uid | default(repeat.item.summary) }}"
+                                          - action: todo.add_item
+                                            target:
+                                              entity_id: "{{ reminder_list }}"
+                                            data:
+                                              item: "{{ title }}"
+                                              description: "pending=time;asked={{ now().strftime('%Y-%m-%dT%H:%M:%S') }}"
+                                          - set_conversation_response: >-
+                                              What time should I remind you to {{ title }}?{% if replaced %} {{ replaced | join(', ') }} is no longer waiting for a time.{% endif %}
+                                        else:
+                                          - if:
+                                              - condition: template
+                                                value_template: "{{ kind == 'create_reminder' }}"
+                                            then:
+                                              - repeat:
+                                                  for_each: "{{ reminder_items }}"
+                                                  sequence:
+                                                    - if:
+                                                        - condition: template
+                                                          value_template: "{{ 'pending=title' in (repeat.item.description | default('', true) | string) }}"
+                                                      then:
+                                                        - action: todo.remove_item
+                                                          target:
+                                                            entity_id: "{{ reminder_list }}"
+                                                          data:
+                                                            item: "{{ repeat.item.uid | default(repeat.item.summary) }}"
+                                          - action: todo.add_item
+                                            target:
+                                              entity_id: "{{ list_id }}"
+                                            data: >-
+                                              {% set payload = {'item': title} %}
+                                              {% if parsed.when and can_datetime %}
+                                                {% set payload = dict(payload, due_datetime=as_datetime(parsed.when).strftime('%Y-%m-%d %H:%M:%S')) %}
+                                              {% elif parsed.when and can_date %}
+                                                {% set payload = dict(payload, due_date=as_datetime(parsed.when).strftime('%Y-%m-%d')) %}
+                                              {% endif %}
+                                              {% if desc and can_description %}
+                                                {% set payload = dict(payload, description=desc) %}
+                                              {% endif %}
+                                              {{ payload }}
+                                          - set_conversation_response: >-
+                                              {% if kind == 'create_reminder' %}
+                                                I'll remind you to {{ title }}{% if parsed.repeat %} {{ 'every ' ~ parsed.repeat }}{% endif %} {{ spoken_when }}.
+                                              {% elif parsed.when and not can_datetime %}
+                                                Added {{ title }}, due {{ as_datetime(parsed.when).strftime('%A') }}.
+                                              {% elif parsed.when %}
+                                                Added {{ title }}, due {{ spoken_when }}.
+                                              {% else %}
+                                                Added {{ title }} to the task list.
+                                              {% endif %}
+            default:
+              - set_conversation_response: I did not understand that.
+  - if:
+      - condition: template
+        value_template: "{{ states(reminder_answers) not in ['unknown', 'unavailable'] }}"
+    then:
+      - action: todo.get_items
+        target:
+          entity_id: !input reminder_list
+        data:
+          status: needs_action
+        response_variable: sync_response
+      - variables:
+          answers_needed: >-
+            {% set rows = ((sync_response | default({}, true)).get(reminder_list) or {}).get('items') or [] %}
+            {% set ns = namespace(needed=false) %}
+            {% for item in rows %}
+              {% set desc = item.description | default('', true) | string %}
+              {% if 'kind=task' not in desc and 'pending=' in desc %}
+                {% set ns.needed = true %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.needed }}
+          controls_needed: >-
+            {% set rows = ((sync_response | default({}, true)).get(reminder_list) or {}).get('items') or [] %}
+            {% set ns = namespace(needed=false) %}
+            {% for item in rows %}
+              {% set desc = item.description | default('', true) | string %}
+              {% if 'kind=task' not in desc and 'fired=' in desc %}
+                {% set ns.needed = true %}
+              {% endif %}
+            {% endfor %}
+            {{ ns.needed }}
+      - if:
+          - condition: template
+            value_template: "{{ answers_needed }}"
+        then:
+          - action: automation.turn_on
+            target:
+              entity_id: "{{ reminder_answers }}"
+        else:
+          - action: automation.turn_off
+            target:
+              entity_id: "{{ reminder_answers }}"
+            data:
+              stop_actions: false
+      - if:
+          - condition: template
+            value_template: "{{ states(reminder_controls) not in ['unknown', 'unavailable'] }}"
+        then:
+          - if:
+              - condition: template
+                value_template: "{{ controls_needed }}"
+            then:
+              - action: automation.turn_on
+                target:
+                  entity_id: "{{ reminder_controls }}"
+            else:
+              - action: automation.turn_off
+                target:
+                  entity_id: "{{ reminder_controls }}"
+                data:
+                  stop_actions: false

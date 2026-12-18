@@ -1,0 +1,165 @@
+blueprint:
+  name: Voice shopping list
+  author: howels
+  domain: automation
+  source_url: https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/voice_shopping_list.yaml
+  homeassistant:
+    min_version: 2025.1.0
+  description: >-
+    Adds, reads and removes shopping-list items from Home Assistant voice.
+    Create this automation only when these sentences should be handled here.
+    The Home Assistant conversation agent matches the sentences before the
+    built-in shopping-list intents. While this automation is off, those
+    sentences are not matched. Leave it off, or do not create it, when the
+    built-in shopping-list intents should keep the phrases. Commas split
+    items, and so does "and", except in a short list of compound names such as
+    "mac and cheese". "Remove milk" completes only an item named milk.
+  input:
+    shopping_list:
+      name: Shopping list
+      selector:
+        entity:
+          domain: todo
+    shopping_add_sentences:
+      name: Add shopping sentences
+      default:
+        - "[please|can you|could you] add {items} to [my|the] shopping list"
+        - put {items} on [my|the] shopping list
+        - put {items} in [my|the] shopping list
+      selector:
+        text:
+          multiple: true
+    shopping_query_sentences:
+      name: Query shopping sentences
+      default:
+        - what's on [my|the] shopping list
+        - whats on [my|the] shopping list
+        - what is on [my|the] shopping list
+        - show [me] [my|the] shopping list
+        - what do i need from the shop
+      selector:
+        text:
+          multiple: true
+    shopping_complete_sentences:
+      name: Complete shopping sentences
+      default:
+        - remove {item} from [my|the] shopping list
+        - delete {item} from [my|the] shopping list
+        - cross off {item} from [my|the] shopping list
+        - check off {item} from [my|the] shopping list
+        - check {item} off [of] [my|the] shopping list
+      selector:
+        text:
+          multiple: true
+mode: queued
+max: 10
+triggers:
+  - trigger: conversation
+    command: !input shopping_add_sentences
+    id: add_shopping
+  - trigger: conversation
+    command: !input shopping_query_sentences
+    id: query_shopping
+  - trigger: conversation
+    command: !input shopping_complete_sentences
+    id: complete_shopping
+variables:
+  shopping_list: !input shopping_list
+actions:
+  - variables:
+      kind: "{{ trigger.id }}"
+      request: >-
+        {% if trigger.slots.item is defined %}
+          {{ trigger.slots.item }}
+        {% elif trigger.slots.get('items') %}
+          {{ trigger.slots.get('items') }}
+        {% else %}
+          {{ '' }}
+        {% endif %}
+  - if:
+      - condition: template
+        value_template: "{{ states(shopping_list) in ['unknown', 'unavailable'] }}"
+    then:
+      - set_conversation_response: That list is unavailable.
+      - stop: List unavailable
+  - action: todo.get_items
+    target:
+      entity_id: !input shopping_list
+    data:
+      status: needs_action
+    response_variable: list_response
+  - variables:
+      open_items: >-
+        {{ ((list_response | default({}, true)).get(shopping_list) or {}).get('items') or [] }}
+  - choose:
+      - conditions: "{{ kind == 'query_shopping' }}"
+        sequence:
+          - set_conversation_response: >-
+              {% set rows = open_items | map(attribute='summary') | list %}
+              {% if rows | count == 0 %}
+                There is nothing on the shopping list.
+              {% elif rows | count == 1 %}
+                On the shopping list: {{ rows[0] }}.
+              {% else %}
+                On the shopping list: {{ rows | join(', ') }}.
+              {% endif %}
+      - conditions: "{{ kind == 'add_shopping' }}"
+        sequence:
+          - variables:
+              names: >-
+                {% set raw = namespace(text=request | lower) %}
+                {% for compound in ['mac and cheese', 'fish and chips', 'salt and pepper', 'salt and vinegar', 'bread and butter', 'peanut butter and jelly'] %}
+                  {% set raw.text = raw.text | replace(compound, compound | replace(' and ', ' & ')) %}
+                {% endfor %}
+                {% set raw = raw.text | replace(' and ', ',') | replace(' & ', ' and ') %}
+                {% set ns = namespace(rows=[]) %}
+                {% for part in raw.split(',') %}
+                  {% set name = part | trim %}
+                  {% if name %}
+                    {% set ns.rows = ns.rows + [name[0] | upper ~ name[1:]] %}
+                  {% endif %}
+                {% endfor %}
+                {{ ns.rows }}
+          - if:
+              - condition: template
+                value_template: "{{ names | count == 0 }}"
+            then:
+              - set_conversation_response: What should I add to the shopping list?
+            else:
+              - repeat:
+                  for_each: "{{ names }}"
+                  sequence:
+                    - action: todo.add_item
+                      target:
+                        entity_id: "{{ shopping_list }}"
+                      data:
+                        item: "{{ repeat.item }}"
+              - set_conversation_response: "Added {{ names | join(' and ') }} to the shopping list."
+      - conditions: "{{ kind == 'complete_shopping' }}"
+        sequence:
+          - variables:
+              query: "{{ request | lower | trim }}"
+              matches: >-
+                {% set ns = namespace(exact=[]) %}
+                {% for item in open_items %}
+                  {% if item.summary | lower == query %}
+                    {% set ns.exact = ns.exact + [item] %}
+                  {% endif %}
+                {% endfor %}
+                {{ ns.exact }}
+          - if:
+              - condition: template
+                value_template: "{{ matches | count == 1 }}"
+            then:
+              - action: todo.update_item
+                target:
+                  entity_id: "{{ shopping_list }}"
+                data:
+                  item: "{{ matches[0].uid | default(matches[0].summary) }}"
+                  status: completed
+              - set_conversation_response: "I removed {{ matches[0].summary }} from the shopping list."
+            else:
+              - set_conversation_response: >-
+                  {{ 'I found more than one match for ' ~ query ~ '.' if matches | count > 1 else 'I cannot find ' ~ query ~ '.' }}
+    default:
+      - set_conversation_response: I did not understand that.
