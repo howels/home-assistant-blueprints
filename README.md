@@ -25,6 +25,7 @@ Home Assistant blueprints by howels.
 | `examples/panda_esl.md` | Prerequisites, import URLs, layout, colours, and emoji handling for the PANDA ESL blueprints. |
 | `examples/voice_reminders_and_tasks.md` | Lists, pipeline setting, and spoken forms for the voice reminders and tasks blueprint. |
 | `examples/occupancy_scene_store.yaml` | Template sensor that keeps the saved snapshots across restarts. |
+| `examples/occupancy_manual_controls.yaml` | Optional buttons and dropdown for a one-time or lasting occupancy override. |
 | `tests/` | pytest suite that runs the blueprint in a real Home Assistant core. |
 
 ## Pause automations on service restart
@@ -72,8 +73,9 @@ The blueprint replaces `blueprints/music_assistant_play_in_rooms.yaml`, which is
 1. In Home Assistant, open Settings > Automations & scenes > Blueprints > Import blueprint. Enter `https://github.com/howels/home-assistant-blueprints/blob/main/blueprints/room_occupancy.yaml`.
 2. Add the item in `examples/occupancy_scene_store.yaml` to the `template:` list in `configuration.yaml`. Check the configuration, then reload template entities.
 3. Create one automation per room from the blueprint. The blueprint description explains each input and the sequence it runs.
+4. Optional. For each room, create two `input_button` helpers and one `input_select` whose options are Automatic, Occupied and Vacant. Select them under Manual control. `examples/occupancy_manual_controls.yaml` shows the helpers. Put the helpers on that room's dashboard. The buttons apply occupancy once. The select holds until it is set back to Automatic.
 
-Without the store sensor the blueprint still works, but it forgets the saved lighting at restart and every entry restores the lights.
+Without the store sensor the blueprint still works, but it forgets the saved lighting at restart and every entry restores the lights. An existing store must keep `manual_at` on each room. Reload template entities after that change, or the next write forgets a one-time mark-occupied press and the 10-minute check can vacate the room early.
 
 ## Tests
 

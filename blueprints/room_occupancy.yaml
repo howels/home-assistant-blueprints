@@ -69,8 +69,43 @@ blueprint:
     Missed vacancy. A template trigger does not fire if its template is already
     true when the automation loads. Every 10 minutes the automation checks
     whether vacated is false and every sensor has been clear for longer than the
-    clear delay. If so it runs the vacancy sequence. When vacated is true it does
-    nothing, so lights you turned on in an empty room stay on.
+    clear delay. If so it runs the vacancy sequence. It does not run while the
+    override is Occupied, or while a one-time mark-occupied press is still
+    inside the clear delay. When vacated is true it does nothing, so lights you
+    turned on in an empty room stay on.
+
+
+    Manual control. Optional helpers, selected on the automation and left empty
+    when you do not want them. The blueprint does not create them. Put them on
+    the room's dashboard, with the lights. Mark occupied and Mark vacant are
+    input_button helpers. A press is a one-time override. The occupancy override
+    is an input_select whose options are Automatic, Occupied and Vacant. It
+    holds until it is set back to Automatic. One switch cannot mean both
+    forced occupied and forced vacant, so the lasting control is that dropdown.
+
+
+    Mark occupied runs the entry sequence at once. It ignores the active hours,
+    who is home, and the extra entry conditions. If the room is already
+    occupied it does not restore the lights; it restarts the clear delay. If
+    the sensors are already clear, the delay is measured from the press. The
+    check that ends it runs when the minute turns, so the lights can stay on
+    for up to a minute longer than the delay. If a sensor is on, the room stays
+    occupied until that sensor clears and the clear delay then passes.
+
+
+    Mark vacant runs the vacancy sequence at once, even if a sensor is still
+    on. Snapshot conditions still apply. The next restore is a real sensor
+    entry after that.
+
+
+    Setting the override to Occupied runs entry when the room was vacated, and
+    vacancy does not run while it remains Occupied. Setting it to Vacant runs
+    vacancy even if a sensor is on, and entry does not run while it remains
+    Vacant. The one-time buttons do nothing while the override is Occupied or
+    Vacant. Returning it to Automatic resumes the sensors. If a sensor is on,
+    entry runs under the hours, the people check and the extra entry
+    conditions. If every sensor is clear, the clear delay starts from that
+    change.
 
 
     Variables. Each run reads the saved record and the sensors when it leaves the
@@ -88,7 +123,8 @@ blueprint:
     The automation writes a room by firing occupancy_room_update. The sensor
     stores that event in its rooms attribute, and Home Assistant restores the
     attribute after a restart. Each room record holds the snapshot, when it
-    was saved, the vacated flag, and the entity list. The entity list is
+    was saved, the vacated flag, the time of a one-time mark-occupied press,
+    and the entity list. The entity list is
     written when Home Assistant starts and when automations reload, from
     Entities to save and restore on this automation. LedFX playback reads
     that list, so the entities are edited here only. On Home Assistant start,
@@ -97,11 +133,15 @@ blueprint:
     every 15 minutes and on a clean stop, so a power loss can lose the last
     15 minutes of changes. Without the store sensor the automation still turns
     the lights on and off, but it forgets the snapshot and the vacated flag at
-    restart, and LedFX cannot read the entity list.
+    restart, and LedFX cannot read the entity list. A store created from an
+    older copy of the example has no manual_at field. The next write then
+    drops a one-time mark-occupied press, and the 10-minute check can vacate
+    the room before the clear delay has passed. Add that field to the template
+    and reload template entities.
 
 
     To forget a room's snapshot, fire occupancy_room_update with the room slug,
-    an empty snapshot and vacated true.
+    an empty snapshot, vacated true and an empty manual_at.
   input:
     room_section:
       name: Room
@@ -264,6 +304,61 @@ blueprint:
           default: []
           selector:
             action: {}
+    manual_section:
+      name: Manual control
+      icon: mdi:account-switch
+      collapsed: true
+      input:
+        mark_occupied_button:
+          name: Mark occupied
+          description: >-
+            Optional input_button. A press restores the lights and marks the
+            room occupied, ignoring the active hours, who is home, and the
+            extra entry conditions. If the room is already occupied the lights
+            are left as they are and the clear delay restarts. If the sensors
+            are already clear, vacancy waits for the clear delay measured from
+            the press, checked when the minute turns. A sensor that is on holds
+            the room until it clears. The press does nothing while the override
+            is Occupied or Vacant. Leave empty to disable.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: input_button
+        mark_vacant_button:
+          name: Mark vacant
+          description: >-
+            Optional input_button. A press saves the lights, when the snapshot
+            conditions pass, and turns them off, even if a sensor is still on.
+            The next restore is a sensor entry. The press does nothing while
+            the override is Occupied or Vacant. Leave empty to disable.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: input_button
+        occupancy_override:
+          name: Occupancy override
+          description: >-
+            Optional input_select. The options must be Automatic, Occupied and
+            Vacant. Occupied forces the room occupied and Vacant forces it
+            vacant, until the select is returned to Automatic. Setting Occupied
+            restores the lights if the room was vacated. Setting Vacant saves
+            and turns the lights off even if a sensor is on. While Occupied the
+            room does not vacate. While Vacant an entry sensor does not restore
+            the lights. Returning to Automatic resumes the sensors: if one is
+            on, entry runs under the hours, the people check and the extra
+            entry conditions; if every sensor is clear, the clear delay starts
+            then. The one-time buttons do
+            nothing while this is not Automatic. Leave empty to disable.
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: input_select
     store_section:
       name: Store
       icon: mdi:database
@@ -290,6 +385,10 @@ trigger_variables:
   entry_sensors: !input sensors
   hold_sensors: !input hold_only_sensors
   people: !input people
+  room_name: !input room_name
+  store: !input store
+  clear_delay: !input clear_delay
+  override_select: !input occupancy_override
 
 triggers:
   # An entry sensor transitions from off to on. Transitions from unavailable or
@@ -308,13 +407,19 @@ triggers:
     from: "on"
     to: "off"
   # Every watched sensor reports off for the clear delay. If any sensor is
-  # unavailable or unknown, the room does not vacate.
+  # unavailable or unknown, the room does not vacate. Occupied on the override
+  # keeps the template false, so the delay starts again when it returns to
+  # Automatic.
   - trigger: template
     id: vacate
     value_template: >-
       {% set watched = entry_sensors + hold_sensors %}
+      {% set raw = override_select if override_select is string
+         else (override_select | first if override_select else '') %}
+      {% set forced_on = raw and (states(raw) | lower | trim) == 'occupied' %}
       {{ watched | count > 0
-         and watched | select('is_state', 'off') | list | count == watched | count }}
+         and watched | select('is_state', 'off') | list | count == watched | count
+         and not forced_on }}
     for: !input clear_delay
   # Entry is refused outside the active hours or with nobody home. Check again
   # when the hours open and when someone arrives.
@@ -331,6 +436,44 @@ triggers:
   - trigger: time_pattern
     id: recheck
     minutes: "/10"
+  # Sensors were already clear when mark occupied was pressed, so the vacate
+  # for-delay never restarts. This becomes true once the clear delay has passed
+  # since that press. It updates when the minute turns.
+  - trigger: template
+    id: hold_elapsed
+    value_template: >-
+      {% set room = room_name | slugify %}
+      {% set rec = (state_attr(store, 'rooms') or {}).get(room) or {} %}
+      {% set raw_at = rec.get('manual_at', '') %}
+      {% set manual = as_datetime(raw_at) if raw_at else none %}
+      {% set watched = entry_sensors + hold_sensors %}
+      {% set off = expand(watched) | selectattr('state', 'eq', 'off') | list %}
+      {% set seconds = clear_delay.get('days', 0) * 86400
+         + clear_delay.get('hours', 0) * 3600
+         + clear_delay.get('minutes', 0) * 60
+         + clear_delay.get('seconds', 0)
+         + clear_delay.get('milliseconds', 0) / 1000 %}
+      {% set cleared = (off | map(attribute='last_changed') | max)
+         if watched | count > 0 and off | count == watched | count else none %}
+      {% set raw = override_select if override_select is string
+         else (override_select | first if override_select else '') %}
+      {% set forced_on = raw and (states(raw) | lower | trim) == 'occupied' %}
+      {{ manual is not none
+         and not rec.get('vacated', true)
+         and not forced_on
+         and cleared is not none
+         and manual >= cleared
+         and (now() - manual).total_seconds() >= seconds }}
+  # Empty lists attach no listener, so leaving the helpers unset changes nothing.
+  - trigger: state
+    id: mark_occupied
+    entity_id: !input mark_occupied_button
+  - trigger: state
+    id: mark_vacant
+    entity_id: !input mark_vacant_button
+  - trigger: state
+    id: override
+    entity_id: !input occupancy_override
   - trigger: homeassistant
     event: start
     id: restore_scene
@@ -353,6 +496,7 @@ variables:
   snapshot_entities: !input snapshot_entities
   turn_off_target: !input turn_off_target
   people: !input people
+  override_select: !input occupancy_override
   default_scene: !input default_scene
   settle_time: !input settle_time
   clear_delay: !input clear_delay
@@ -369,18 +513,40 @@ variables:
   missed_vacancy: >-
     {% set rec = (state_attr(store, 'rooms') or {}).get(room) or {} %}
     {% set watched = entry_sensors + hold_sensors %}
-    {% set st = expand(watched) %}
-    {% set off = st | selectattr('state', 'eq', 'off') | list %}
+    {% set off = expand(watched) | selectattr('state', 'eq', 'off') | list %}
+    {% set clear = watched | count > 0 and off | count == watched | count %}
+    {% set cleared = (off | map(attribute='last_changed') | max) if clear else none %}
+    {% set raw_at = rec.get('manual_at', '') %}
+    {% set manual = as_datetime(raw_at) if raw_at else none %}
+    {% set held = manual is not none and clear and manual >= cleared
+       and (now() - manual).total_seconds() < clear_seconds %}
+    {% set raw = override_select if override_select is string
+       else (override_select | first if override_select else '') %}
+    {% set forced_on = raw and (states(raw) | lower | trim) == 'occupied' %}
     {{ not rec.get('vacated', true)
-       and watched | count > 0
-       and off | count == watched | count
-       and (now() - (off | map(attribute='last_changed') | max)).total_seconds() >= clear_seconds }}
+       and not held
+       and not forced_on
+       and clear
+       and (now() - cleared).total_seconds() >= clear_seconds }}
+  # A helper reload goes unavailable and then back. That is not a press.
+  button_press: >-
+    {% if trigger.id not in ['mark_occupied', 'mark_vacant', 'override'] %}
+      true
+    {% else %}
+      {% set new = trigger.to_state.state if trigger.to_state is not none else '' %}
+      {% set old = trigger.from_state.state if trigger.from_state is not none else '' %}
+      {{ new not in ['unknown', 'unavailable', 'none', '']
+         and old != 'unavailable'
+         and old != ''
+         and new != old }}
+    {% endif %}
 
 conditions:
   - condition: template
     value_template: >-
       {{ (trigger.id != 'recheck' or missed_vacancy)
-         and (trigger.id != 'save' or not sensors_clear) }}
+         and (trigger.id != 'save' or not sensors_clear)
+         and (trigger.id not in ['mark_occupied', 'mark_vacant', 'override'] or button_press) }}
 
 actions:
   # Read the saved record and the sensors now that this run has left the queue.
@@ -389,6 +555,29 @@ actions:
       record: "{{ (state_attr(store, 'rooms') or {}).get(room) or {} }}"
       saved: "{{ record.get('snapshot') or {} }}"
       vacated: "{{ record.get('vacated', true) }}"
+      override_entity: >-
+        {% set raw = override_select if override_select is string
+           else (override_select | first if override_select else '') %}
+        {{ raw if raw else '' }}
+      override: "{{ states(override_entity) | lower | trim if override_entity else '' }}"
+      force_occupied: "{{ override == 'occupied' }}"
+      force_vacant: "{{ override == 'vacant' }}"
+      override_to: >-
+        {{ trigger.to_state.state | lower | trim
+           if trigger.id == 'override' and trigger.to_state is not none else '' }}
+      skip_gates: >-
+        {{ trigger.id == 'mark_occupied'
+           or (trigger.id == 'override' and override_to == 'occupied') }}
+      manual_holds: >-
+        {% set raw_at = record.get('manual_at', '') %}
+        {% set manual = as_datetime(raw_at) if raw_at else none %}
+        {% set watched = entry_sensors + hold_sensors %}
+        {% set off = expand(watched) | selectattr('state', 'eq', 'off') | list %}
+        {% set cleared = (off | map(attribute='last_changed') | max)
+           if watched | count > 0 and off | count == watched | count else none %}
+        {{ manual is not none
+           and (cleared is none or manual >= cleared)
+           and (now() - manual).total_seconds() < clear_seconds }}
       entry_on: "{{ entry_sensors | select('is_state', 'on') | list | count > 0 }}"
       # A saved snapshot is applied only when it would turn an available light,
       # switch or fan on. An empty snapshot, or one that only records those
@@ -472,6 +661,21 @@ actions:
               room: "{{ room }}"
               entities: "{{ snapshot_entities }}"
 
+      # Already occupied. A mark-occupied press restarts the clear delay and does
+      # not apply the snapshot over the lights as they are.
+      - alias: Restart the one-time hold
+        conditions:
+          - condition: trigger
+            id: mark_occupied
+          - condition: template
+            value_template: >-
+              {{ not vacated and not force_occupied and not force_vacant }}
+        sequence:
+          - event: occupancy_room_update
+            event_data:
+              room: "{{ room }}"
+              manual_at: "{{ now().isoformat() }}"
+
       # A sensor cleared but another still holds the room. Refresh the snapshot
       # only. Do not restore lights and do not turn them off.
       - alias: Save while still occupied
@@ -498,29 +702,49 @@ actions:
                   entities: "{{ live_snapshot }}"
 
       # Unoccupied to occupied. A motion edge while occupancy or another sensor
-      # is still on is not an entry: the room was not empty.
+      # is still on is not an entry: the room was not empty. Mark occupied and
+      # the Occupied override skip the hours, people and extra conditions.
       - alias: Entry
         conditions:
           - condition: template
             value_template: >-
-              {{ trigger.id == 'enter' or (trigger.id == 'gate' and entry_on) }}
-          - condition: template
-            value_template: >-
               {% set fired = trigger.entity_id if trigger.entity_id is string else '' %}
               {% set others = (entry_sensors + hold_sensors) | reject('eq', fired) | list %}
-              {{ trigger.id != 'enter'
-                 or others | select('is_state', 'on') | list | count == 0 }}
-          - condition: template
-            value_template: "{{ vacated }}"
-          - condition: time
-            after: !input active_after
-            before: !input active_before
-          - condition: template
-            value_template: >-
-              {{ people | length == 0
-                 or people | select('is_state', 'home') | list | count > 0 }}
-          - condition: and
-            conditions: !input entry_conditions
+              {% set room_was_empty = trigger.id != 'enter'
+                 or others | select('is_state', 'on') | list | count == 0 %}
+              {% set sensor_entry = (trigger.id == 'enter'
+                     or (trigger.id == 'gate' and entry_on))
+                     and room_was_empty and vacated and not force_vacant %}
+              {% set manual_enter = trigger.id == 'mark_occupied' and vacated
+                     and not force_occupied and not force_vacant %}
+              {% set force_enter = trigger.id == 'override' and override_to == 'occupied'
+                     and force_occupied and vacated %}
+              {% set resume_enter = trigger.id == 'override'
+                     and override_to not in ['occupied', 'vacant']
+                     and not force_occupied and not force_vacant
+                     and entry_on and vacated %}
+              {{ sensor_entry or manual_enter or force_enter or resume_enter }}
+          - condition: or
+            conditions:
+              - condition: template
+                value_template: "{{ skip_gates }}"
+              - condition: time
+                after: !input active_after
+                before: !input active_before
+          - condition: or
+            conditions:
+              - condition: template
+                value_template: "{{ skip_gates }}"
+              - condition: template
+                value_template: >-
+                  {{ people | length == 0
+                     or people | select('is_state', 'home') | list | count > 0 }}
+          - condition: or
+            conditions:
+              - condition: template
+                value_template: "{{ skip_gates }}"
+              - condition: and
+                conditions: !input entry_conditions
         sequence:
           - choose:
               - alias: Apply the saved snapshot
@@ -570,18 +794,34 @@ actions:
             event_data:
               room: "{{ room }}"
               vacated: "{{ not wait.completed }}"
+              manual_at: >-
+                {{ now().isoformat() if trigger.id == 'mark_occupied' and wait.completed else '' }}
           - sequence: !input on_enter_actions
 
-      # Every sensor has been clear for the clear delay.
+      # Every sensor has been clear for the clear delay, or a one-time or
+      # lasting vacant override asked for it now. A hold_elapsed run is only
+      # the minute check: a change of the override select can make that
+      # template true as well, and that edge belongs to the select.
       - alias: Vacancy
         conditions:
           - condition: template
             value_template: >-
-              {{ trigger.id == 'vacate'
-                 or (trigger.id == 'recheck' and not vacated and clear_age >= clear_seconds) }}
-          # A queued run can start after someone has come back.
+              {% set one_shot = trigger.id == 'mark_vacant'
+                   and not force_occupied and not force_vacant %}
+              {% set forced = one_shot
+                   or (trigger.id == 'override' and override_to == 'vacant' and force_vacant) %}
+              {% set hold = trigger.id == 'hold_elapsed' and trigger.entity_id is none
+                   and not vacated %}
+              {% set natural = (trigger.id == 'vacate' or hold
+                   or (trigger.id == 'recheck' and not vacated and clear_age >= clear_seconds))
+                   and all_clear and not manual_holds and not force_occupied %}
+              {{ forced or natural }}
+          # A queued run can start after someone has come back. A forced
+          # vacancy still runs while a sensor is on.
           - condition: template
-            value_template: "{{ all_clear }}"
+            value_template: >-
+              {{ all_clear or trigger.id == 'mark_vacant'
+                 or (trigger.id == 'override' and override_to == 'vacant') }}
         sequence:
           - if:
               - condition: template
@@ -595,6 +835,7 @@ actions:
                   snapshot: "{{ live_snapshot }}"
                   saved_at: "{{ now().isoformat() }}"
                   vacated: true
+                  manual_at: ""
               - action: scene.create
                 data:
                   scene_id: "{{ scene_id }}"
@@ -604,6 +845,7 @@ actions:
                 event_data:
                   room: "{{ room }}"
                   vacated: true
+                  manual_at: ""
           - if:
               - condition: template
                 value_template: "{{ turn_off_target | length > 0 }}"
@@ -621,3 +863,18 @@ actions:
                     target:
                       entity_id: "{{ snapshot_lights }}"
           - sequence: !input on_vacant_actions
+
+      # Entry and vacancy already clear manual_at. This covers an override
+      # change that does not enter or vacate, so a stale one-time hold cannot
+      # end the fresh clear delay early.
+      - alias: Clear a one-time hold when the override changes
+        conditions:
+          - condition: trigger
+            id: override
+          - condition: template
+            value_template: "{{ record.get('manual_at', '') | length > 0 }}"
+        sequence:
+          - event: occupancy_room_update
+            event_data:
+              room: "{{ room }}"
+              manual_at: ""

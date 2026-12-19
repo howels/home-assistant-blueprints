@@ -102,6 +102,20 @@ class Env:
         self.hass.states.async_set(e, v)
         await self.pump()
 
+    async def press(self, entity):
+        await self.hass.services.async_call(
+            "input_button", "press", {"entity_id": entity}, blocking=True,
+        )
+        await self.pump()
+
+    async def override(self, option):
+        await self.hass.services.async_call(
+            "input_select", "select_option",
+            {"entity_id": "input_select.occupancy_override", "option": option},
+            blocking=True,
+        )
+        await self.pump()
+
     @property
     def store(self):
         st = self.s("sensor.occupancy_scene_store")
@@ -128,7 +142,14 @@ async def build(hass, freezer, restore=None, inputs=None, auto_extra=None, start
     ]
     await comp.async_add_entities(lights)
     assert await async_setup_component(hass, "input_boolean", {"input_boolean": {"entered": None, "left": None}})
-    assert await async_setup_component(hass, "input_select", {"input_select": {"preset": {"options": ["a", "b"], "initial": "a"}}})
+    assert await async_setup_component(hass, "input_button", {"input_button": {
+        "mark_occupied": {},
+        "mark_vacant": {},
+    }})
+    assert await async_setup_component(hass, "input_select", {"input_select": {
+        "preset": {"options": ["a", "b"], "initial": "a"},
+        "occupancy_override": {"options": ["Automatic", "Occupied", "Vacant"], "initial": "Automatic"},
+    }})
     assert await async_setup_component(
         hass,
         "scene",

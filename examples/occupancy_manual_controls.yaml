@@ -1,0 +1,29 @@
+# Optional helpers for blueprints/room_occupancy.yaml.
+#
+# Add these blocks to configuration.yaml, check the configuration, and reload
+# input buttons and input selects. Then select the three entities under
+# Manual control on the room's occupancy automation. Put them on that room's
+# dashboard, with the lights.
+#
+# The buttons apply occupancy once. The select holds Occupied or Vacant until
+# it is set back to Automatic. The option names must stay Automatic, Occupied
+# and Vacant. One pair of buttons and one select per room: copy the blocks
+# and change the room slug.
+
+input_button:
+  room_mark_occupied:
+    name: Room mark occupied
+    icon: mdi:account-check
+  room_mark_vacant:
+    name: Room mark vacant
+    icon: mdi:account-off
+
+input_select:
+  room_occupancy_override:
+    name: Room occupancy override
+    icon: mdi:account-switch
+    options:
+      - Automatic
+      - Occupied
+      - Vacant
+    initial: Automatic

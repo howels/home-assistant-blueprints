@@ -610,3 +610,200 @@ async def test_publishes_the_entity_list(hass, freezer):
     assert env.store["study"]["snapshot"]["light.lamp_ct"]["brightness"] == 200
     assert env.store["study"]["vacated"] is True
 
+
+CTRL = {
+    "mark_occupied_button": ["input_button.mark_occupied"],
+    "mark_vacant_button": ["input_button.mark_vacant"],
+    "occupancy_override": ["input_select.occupancy_override"],
+}
+OCC, VAC = "input_button.mark_occupied", "input_button.mark_vacant"
+
+
+async def test_mark_occupied_ignores_hours_and_people(hass, freezer):
+    import datetime as dt
+    from homeassistant.util import dt as dt_util
+    tz = dt_util.get_default_time_zone()
+    freezer.move_to(dt.datetime(2026, 11, 24, 3, 0, tzinfo=tz))
+    hass.states.async_set("person.a", "not_home")
+    env = await build(hass, freezer, inputs={
+        **CTRL, "people": ["person.a"],
+        "active_after": "08:00:00", "active_before": "01:00:00",
+    })
+    await env.press(OCC)
+    await env.tick(2)
+    assert env.s("light.lamp_ct").state == "on"
+    assert env.s("light.lamp_ct").attributes["brightness"] == 100
+    assert env.store["study"]["vacated"] is False
+    assert env.store["study"]["manual_at"]
+
+
+async def test_mark_occupied_while_occupied_keeps_manual_lights(hass, freezer):
+    env = await build(hass, freezer, inputs=CTRL)
+    await enter_default(env)
+    await hass.services.async_call(
+        "light", "turn_on", {"entity_id": "light.lamp_ct", "brightness": 10}, blocking=True,
+    )
+    await env.press(OCC)
+    await env.tick(1)
+    assert env.s("light.lamp_ct").attributes["brightness"] == 10
+    assert env.store["study"]["vacated"] is False
+    assert env.store["study"]["manual_at"]
+
+
+async def test_mark_occupied_in_a_long_clear_room_holds_then_vacates(hass, freezer):
+    """The vacate for-delay has already elapsed, so only the minute check ends the hold."""
+    env = await build(hass, freezer, inputs=CTRL)
+    await env.tick(40)
+    assert env.s("light.lamp_ct").state == "off"
+    await env.press(OCC)
+    await env.tick(2)
+    assert env.s("light.lamp_ct").state == "on"
+    assert env.store["study"]["vacated"] is False
+    assert env.store["study"]["manual_at"]
+    await env.tick(20)
+    assert env.s("light.lamp_ct").state == "on"
+    await env.tick(70)
+    assert env.s("light.lamp_ct").state == "off"
+    assert env.store["study"]["vacated"] is True
+    assert env.store["study"]["manual_at"] == ""
+
+
+async def test_mark_occupied_restarts_the_clear_delay(hass, freezer):
+    """A press while the clear delay is already counting must not vacate early."""
+    env = await build(hass, freezer, inputs=CTRL)
+    await enter_default(env)
+    await env.setsensor(M, "off")
+    await env.tick(10)
+    await env.press(OCC)
+    await env.tick(25)  # the original 30s delay would have fired during this jump
+    assert env.s("light.lamp_ct").state == "on"
+    assert env.store["study"]["vacated"] is False
+    await env.tick(90)
+    assert env.s("light.lamp_ct").state == "off"
+    assert env.store["study"]["vacated"] is True
+    assert env.store["study"]["manual_at"] == ""
+
+
+async def test_mark_vacant_turns_off_while_a_sensor_is_on(hass, freezer):
+    env = await build(hass, freezer, inputs={
+        **CTRL,
+        "on_vacant_actions": [{"action": "input_boolean.turn_on", "target": {"entity_id": "input_boolean.left"}}],
+    })
+    await enter_default(env)
+    await customise(env)
+    await env.press(VAC)
+    assert env.s("light.lamp_ct").state == "off"
+    assert env.s("input_boolean.left").state == "on"
+    assert env.store["study"]["vacated"] is True
+    assert env.store["study"]["manual_at"] == ""
+    assert env.store["study"]["snapshot"]["light.lamp_ct"]["brightness"] == 200
+    await env.tick(5)
+    assert env.s("light.lamp_ct").state == "off"
+    await env.setsensor(M, "off")
+    await env.tick(1)
+    await env.setsensor(M, "on")
+    await env.tick(2)
+    assert env.s("light.lamp_ct").attributes["brightness"] == 200
+    assert env.store["study"]["vacated"] is False
+    assert env.store["study"]["manual_at"] == ""
+
+
+async def test_override_occupied_blocks_vacancy_and_the_recheck(hass, freezer):
+    import datetime as dt
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+    tz = dt_util.get_default_time_zone()
+    freezer.move_to(dt.datetime(2026, 11, 24, 12, 0, 0, tzinfo=tz))
+    env = await build(hass, freezer, inputs=CTRL)
+    await enter_default(env)
+    await hass.services.async_call(
+        "light", "turn_on", {"entity_id": "light.lamp_ct", "brightness": 10}, blocking=True,
+    )
+    await env.override("Occupied")
+    await env.tick(1)
+    assert env.s("light.lamp_ct").attributes["brightness"] == 10
+    await env.setsensor(M, "off")
+    freezer.move_to(dt.datetime(2026, 11, 24, 12, 10, 0, 500000, tzinfo=tz))
+    async_fire_time_changed(hass)
+    await env.pump()
+    assert env.s("light.lamp_ct").state == "on"
+    assert env.store["study"]["vacated"] is False
+
+
+async def test_releasing_occupied_starts_the_clear_delay(hass, freezer):
+    env = await build(hass, freezer, inputs=CTRL)
+    await enter_default(env)
+    await env.override("Occupied")
+    await env.setsensor(M, "off")
+    await env.tick(40)
+    assert env.s("light.lamp_ct").state == "on"
+    await env.override("Automatic")
+    await env.tick(20)
+    assert env.s("light.lamp_ct").state == "on"
+    await env.tick(15)
+    assert env.s("light.lamp_ct").state == "off"
+    assert env.store["study"]["vacated"] is True
+
+
+async def test_override_vacant_blocks_entry_until_released(hass, freezer):
+    env = await build(hass, freezer, inputs=CTRL)
+    await enter_default(env)
+    await customise(env)
+    await env.override("Vacant")
+    await env.tick(1)
+    assert env.s("light.lamp_ct").state == "off"
+    assert env.store["study"]["vacated"] is True
+    assert env.store["study"]["snapshot"]["light.lamp_ct"]["brightness"] == 200
+    await env.setsensor(M, "off")
+    await env.tick(1)
+    await env.setsensor(M, "on")
+    await env.tick(2)
+    assert env.s("light.lamp_ct").state == "off"
+    await env.override("Automatic")
+    await env.tick(2)
+    assert env.s("light.lamp_ct").attributes["brightness"] == 200
+    assert env.store["study"]["vacated"] is False
+
+
+async def test_releasing_vacant_still_obeys_the_people_gate(hass, freezer):
+    hass.states.async_set("person.a", "not_home")
+    env = await build(hass, freezer, inputs={**CTRL, "people": ["person.a"]})
+    await env.setsensor(M, "on")
+    await env.tick(1)
+    assert env.s("light.lamp_ct").state == "off"
+    await env.override("Vacant")
+    await env.override("Automatic")
+    await env.tick(2)
+    assert env.s("light.lamp_ct").state == "off"
+    hass.states.async_set("person.a", "home")
+    await env.pump()
+    await env.tick(2)
+    assert env.s("light.lamp_ct").state == "on"
+
+
+async def test_buttons_do_nothing_while_the_override_is_set(hass, freezer):
+    env = await build(hass, freezer, inputs=CTRL)
+    await env.override("Vacant")
+    await env.press(OCC)
+    await env.tick(2)
+    assert env.s("light.lamp_ct").state == "off"
+    await env.override("Occupied")
+    await env.tick(2)
+    assert env.s("light.lamp_ct").state == "on"
+    await env.press(VAC)
+    await env.tick(1)
+    assert env.s("light.lamp_ct").state == "on"
+    assert env.store["study"]["vacated"] is False
+
+
+async def test_republish_keeps_the_one_time_hold(hass, freezer):
+    env = await build(hass, freezer, inputs=CTRL)
+    await env.press(OCC)
+    await env.tick(2)
+    stamp = env.store["study"]["manual_at"]
+    assert stamp
+    hass.bus.async_fire("automation_reloaded")
+    await env.pump()
+    assert env.store["study"]["manual_at"] == stamp
+    assert env.store["study"]["vacated"] is False
+
